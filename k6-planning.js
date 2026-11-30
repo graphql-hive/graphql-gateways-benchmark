@@ -336,8 +336,12 @@ function tracePlan(tier) {
     }
     const duration = send(tier, "_warm");
     const stopped = http.post(`${subgraphsEndpoint}/_trace/stop`);
-    if (duration === null || stopped.status !== 200) {
+    if (stopped.status !== 200) {
       return null;
+    }
+    // A failed execution may not have run the whole plan.
+    if (duration === null) {
+      continue;
     }
 
     const fetches = stopped.json().sort((a, b) => a.start - b.start);

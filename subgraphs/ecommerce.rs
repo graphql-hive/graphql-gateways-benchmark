@@ -26,7 +26,8 @@ use std::{
     sync::Arc,
 };
 
-/// Number of items returned for every list field.
+/// Number of items returned for a list field. Lists of an interface or union
+/// return at least this many, and one item per possible type (see `list_size`).
 const LIST_SIZE: usize = 2;
 
 /// A mocked object. `known` holds the fields the gateway sent in an entity
@@ -128,9 +129,21 @@ fn mock<'a>(leaf: &Leaf, field: &str, index: usize) -> FieldValue<'a> {
     }
 }
 
+/// A list of an interface or union returns every type it can resolve to.
+/// Gateways skip entity fetches for types that aren't in the response, so a
+/// shorter list would hide part of the plan from the plan quality metrics.
+fn list_size(leaf: &Leaf) -> usize {
+    match leaf {
+        Leaf::Abstract(types) => types.len().max(LIST_SIZE),
+        _ => LIST_SIZE,
+    }
+}
+
 fn resolve<'a>(shape: &Shape, field: &str, parent: Option<&Node>) -> FieldValue<'a> {
     if shape.list {
-        return FieldValue::list((0..LIST_SIZE).map(|index| mock(&shape.leaf, field, index)));
+        return FieldValue::list(
+            (0..list_size(&shape.leaf)).map(|index| mock(&shape.leaf, field, index)),
+        );
     }
     if !matches!(shape.leaf, Leaf::Object | Leaf::Abstract(_)) {
         if let Some(value) = parent.and_then(|p| p.known.get(field)) {

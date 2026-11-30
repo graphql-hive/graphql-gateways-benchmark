@@ -19,17 +19,41 @@ struct Stats {
     success_rate: f64,
 }
 
+/// Latency percentiles in ms. Every value is NaN (`null` in the stats file)
+/// when a query had no successful samples.
 #[derive(Serialize, Deserialize)]
 struct Percentiles {
+    #[serde(deserialize_with = "nan_if_null")]
     avg: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     min: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     p50: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     p75: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     p90: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     p95: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     p99: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     p99_9: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     max: f64,
+}
+
+fn nan_if_null<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::NAN))
+}
+
+/// Formats a latency for the report tables.
+fn ms(value: f64) -> String {
+    if value.is_nan() {
+        "n/a".to_string()
+    } else {
+        format!("{:.3}", value)
+    }
 }
 
 /// Shape of the plan the gateway executed, observed from the subgraphs.
@@ -438,19 +462,19 @@ fn print_planning_tables(reports: Vec<(String, PlanningStats)>, scenario: Planni
         for (name, t, success_rate) in rows {
             let o = &t.overhead;
             println!(
-                "| {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.2} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.2} |",
                 name,
-                o.p50,
-                o.p75,
-                o.p90,
-                o.p95,
-                o.p99,
-                o.p99_9,
-                o.max,
-                t.cold.p50,
-                t.cold.p99,
-                t.warm.p50,
-                t.warm.p99,
+                ms(o.p50),
+                ms(o.p75),
+                ms(o.p90),
+                ms(o.p95),
+                ms(o.p99),
+                ms(o.p99_9),
+                ms(o.max),
+                ms(t.cold.p50),
+                ms(t.cold.p99),
+                ms(t.warm.p50),
+                ms(t.warm.p99),
                 success_rate * 100.0
             );
         }
@@ -480,8 +504,12 @@ fn print_planning_tables(reports: Vec<(String, PlanningStats)>, scenario: Planni
         println!("| --- | --- | --- | --- | --- |");
         for (name, plan, overhead) in plans {
             println!(
-                "| {} | {} | {} | {} | {:.3} |",
-                name, plan.depth, plan.fetches, plan.subgraphs, overhead
+                "| {} | {} | {} | {} | {} |",
+                name,
+                plan.depth,
+                plan.fetches,
+                plan.subgraphs,
+                ms(overhead)
             );
         }
         println!();

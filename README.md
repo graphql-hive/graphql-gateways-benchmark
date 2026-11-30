@@ -183,7 +183,7 @@ A planner that answers quickly can still hand back a worse plan, so the benchmar
 The plan is observed from the subgraphs rather than read from each gateway's own plan output, so the numbers mean the same thing for every gateway. Two things to keep in mind when reading them:
 
 - Steps are inferred from timing. Every traced request is delayed by `PLAN_TRACE_DELAY_MS` (default `50`), a fetch counts as waiting on another one only if it arrived after that one's response was sent, and the shallowest of `PLAN_TRACE_RUNS` (default `3`) executions is reported.
-- Fetch counts depend on the mock data as well as the plan. Gateways skip entity fetches for types that aren't in the response, and the mock subgraphs return two items per list.
+- Fetch counts depend on the mock data as well as the plan, because gateways skip entity fetches for types that aren't in the response. In the large supergraph, the mock subgraphs return one item of every possible type for a list of an interface or union, so every type a query selects shows up in the response. Other lists return two items.
 
 ### Large supergraph
 
