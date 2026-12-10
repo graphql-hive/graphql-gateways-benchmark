@@ -223,7 +223,7 @@ The subgraphs themselves are mocks: the `subgraphs` binary turns every SDL file 
 
 ### Apollo Router v3 incremental planner
 
-`apollo-router-v3` and `apollo-router-v3-incremental` both run Apollo Router `v3.0.0-preview.0`. The only difference is that `apollo-router-v3-incremental` enables the new incremental (BULB) query planner (`supergraph.query_planning.incremental_planner.enabled: true`, default `beam_width: 16` and `fuel: 5000`). It builds plans field by field with bounded backtracking instead of exhaustively enumerating plan candidates.
+`apollo-router-v3` and `apollo-router-v3-incremental` both run Apollo Router's v3 development branch (`dev-v3.x`), built from source at the commit pinned in their `install.sh` (`scripts/install-apollo-router-from-source.sh` needs a Rust toolchain and takes several minutes the first time). The only difference is that `apollo-router-v3-incremental` enables the new incremental (BULB) query planner (`supergraph.query_planning.incremental_planner.enabled: true`, default `beam_width: 16` and `fuel: 5000`). It builds plans field by field with bounded backtracking instead of exhaustively enumerating plan candidates.
 
 The incremental planner targets large supergraphs, where exhaustively enumerating plan candidates gets expensive. The 4-subgraph schema used here is small, so expect the two variants to be close.
 

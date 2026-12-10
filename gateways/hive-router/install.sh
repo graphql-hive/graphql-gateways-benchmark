@@ -1,1 +1,1 @@
-curl -o- https://raw.githubusercontent.com/graphql-hive/router/main/install.sh | sh -s v0.3.24
+curl -o- https://raw.githubusercontent.com/graphql-hive/router/main/install.sh | sh -s v0.3.27
