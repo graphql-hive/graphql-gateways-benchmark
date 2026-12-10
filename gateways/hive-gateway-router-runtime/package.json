@@ -5,8 +5,8 @@
     "start": "hive-gateway supergraph supergraph.graphql"
   },
   "dependencies": {
-    "@graphql-hive/gateway": "3.1.0-rc-38aef2e8a876f663eed92333c417ca85323ea758",
-    "@graphql-hive/router-runtime": "2.0.1-rc-38aef2e8a876f663eed92333c417ca85323ea758",
+    "@graphql-hive/gateway": "3.1.0-alpha-774fe648ab45c9d37b83f34e2d962e55c8246296",
+    "@graphql-hive/router-runtime": "2.1.0-alpha-774fe648ab45c9d37b83f34e2d962e55c8246296",
     "graphql": "16.14.0"
   }
 }
