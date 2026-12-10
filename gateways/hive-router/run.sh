@@ -3,8 +3,9 @@ set -Eeuo pipefail
 
 SUPERGRAPH_PATH="${SUPERGRAPH_PATH:-./supergraph.graphql}"
 
-# Recent versions at `info` also emit a per-request access log line (`router::request`).
-# Other gateways run without access logs, so mute them here too.
-exec env -i RUST_LOG=error \
+# Recent versions log every request at `info` (`router::request`). Other
+# gateways run without access logs, so only log errors here. `LOG_LEVEL`
+# overrides `log.level` in router.config.yaml; `RUST_LOG` has no effect on it.
+exec env -i LOG_LEVEL=error \
     SUPERGRAPH_FILE_PATH="$SUPERGRAPH_PATH" \
     ./hive_router > ./gateway_log.txt 2>&1
