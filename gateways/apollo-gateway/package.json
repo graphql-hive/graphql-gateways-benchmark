@@ -1,14 +1,14 @@
 {
   "name": "apollo-gateway-js",
   "version": "0.0.0",
+  "type": "module",
   "scripts": {
-    "start": "tsx index.ts"
+    "start": "node index.ts"
   },
   "dependencies": {
-    "tsx": "4.21.1",
     "typescript": "6.0.3",
-    "graphql": "16.14.0",
-    "@apollo/server": "5.5.1",
-    "@apollo/gateway": "2.14.0"
+    "graphql": "17.1.0",
+    "@apollo/server": "6.0.0",
+    "@apollo/gateway": "2.14.5"
   }
 }
