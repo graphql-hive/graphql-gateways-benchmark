@@ -381,6 +381,24 @@ sleep 1
 kill "$MONITOR_PID" >/dev/null 2>&1 || true
 wait "$MONITOR_PID" >/dev/null 2>&1 || true
 
+awk -F, '
+  NR > 1 {
+    if (!seen || $2 > gateway) gateway = $2
+    if (!seen || $3 > gateway_rss) gateway_rss = $3
+    if (!seen || $4 > subgraphs) subgraphs = $4
+    if (!seen || $6 > k6) k6 = $6
+    seen = 1
+  }
+  END {
+    if (seen) {
+      printf "Peak CPU usage: gateway %.2f%%, subgraphs %.2f%%, k6 %.2f%%\n", gateway, subgraphs, k6
+      printf "Peak gateway memory (RSS): %.2f MB\n", gateway_rss / 1024
+    } else {
+      print "Peak resource usage: unavailable (no resource samples)"
+    }
+  }
+' resources.csv
+
 sleep 2
 
 export END_TIME="$(date +%s)"
