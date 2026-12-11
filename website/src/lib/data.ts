@@ -129,66 +129,22 @@ function calculateDataSet(csv: string) {
 
   // Build the flattened record for each metric from the common ticks.
   // Each record now contains for example: `cosmo` and `cosmoVus`, etc.
+  const metricMaps: Record<keyof typeof data, MetricMap> = {
+    p95: p95Map,
+    rps: rpsMap,
+    cpu: cpuMap,
+    mem: memMap,
+    success_rate: successRateMap,
+  };
   for (const tick of commonTicks) {
-    data.p95.push({
-      tick,
-      cosmo: p95Map[tick].cosmo!.value,
-      cosmoVus: p95Map[tick].cosmo!.vus,
-      grafbase: p95Map[tick].grafbase!.value,
-      grafbaseVus: p95Map[tick].grafbase!.vus,
-      ["apollo-router"]: p95Map[tick]['apollo-router']!.value,
-      ["apollo-routerVus"]: p95Map[tick]['apollo-router']!.vus,
-      ["hive-router"]: p95Map[tick]['hive-router']!.value,
-      ["hive-routerVus"]: p95Map[tick]['hive-router']!.vus,
-    });
-
-    data.rps.push({
-      tick,
-      cosmo: rpsMap[tick].cosmo!.value,
-      cosmoVus: rpsMap[tick].cosmo!.vus,
-      grafbase: rpsMap[tick].grafbase!.value,
-      grafbaseVus: rpsMap[tick].grafbase!.vus,
-      ["apollo-router"]: rpsMap[tick]['apollo-router']!.value,
-      ["apollo-routerVus"]: rpsMap[tick]['apollo-router']!.vus,
-      ["hive-router"]: rpsMap[tick]['hive-router']!.value,
-      ["hive-routerVus"]: rpsMap[tick]['hive-router']!.vus,
-    });
-
-    data.cpu.push({
-      tick,
-      cosmo: cpuMap[tick].cosmo!.value,
-      cosmoVus: cpuMap[tick].cosmo!.vus,
-      grafbase: cpuMap[tick].grafbase!.value,
-      grafbaseVus: cpuMap[tick].grafbase!.vus,
-      ["apollo-router"]: cpuMap[tick]['apollo-router']!.value,
-      ["apollo-routerVus"]: cpuMap[tick]['apollo-router']!.vus,
-      ["hive-router"]: cpuMap[tick]['hive-router']!.value,
-      ["hive-routerVus"]: cpuMap[tick]['hive-router']!.vus,
-    });
-
-    data.mem.push({
-      tick,
-      cosmo: memMap[tick].cosmo!.value,
-      cosmoVus: memMap[tick].cosmo!.vus,
-      grafbase: memMap[tick].grafbase!.value,
-      grafbaseVus: memMap[tick].grafbase!.vus,
-      ["apollo-router"]: memMap[tick]['apollo-router']!.value,
-      ["apollo-routerVus"]: memMap[tick]['apollo-router']!.vus,
-      ["hive-router"]: memMap[tick]['hive-router']!.value,
-      ["hive-routerVus"]: memMap[tick]['hive-router']!.vus,
-    });
-
-    data.success_rate.push({
-      tick,
-      cosmo: successRateMap[tick].cosmo!.value,
-      cosmoVus: successRateMap[tick].cosmo!.vus,
-      grafbase: successRateMap[tick].grafbase!.value,
-      grafbaseVus: successRateMap[tick].grafbase!.vus,
-      ["apollo-router"]: successRateMap[tick]['apollo-router']!.value,
-      ["apollo-routerVus"]: successRateMap[tick]['apollo-router']!.vus,
-      ["hive-router"]: successRateMap[tick]['hive-router']!.value,
-      ["hive-routerVus"]: successRateMap[tick]['hive-router']!.vus,
-    });
+    for (const metric of Object.keys(metricMaps) as Array<keyof typeof data>) {
+      const record = { tick } as MetricRecord;
+      for (const gw of allGateways) {
+        record[gw] = metricMaps[metric][tick][gw]!.value;
+        record[`${gw}Vus`] = metricMaps[metric][tick][gw]!.vus;
+      }
+      data[metric].push(record);
+    }
   }
 
   ranges.cpu.max = ranges.cpu.max * 1.1;
@@ -204,37 +160,26 @@ function calculateDataSet(csv: string) {
   };
 }
 
-export type GatewayName = "cosmo" | "grafbase" | "apollo-router" | "hive-router";
+const fullGatewayNames = {
+  "apollo-router": "Apollo Router",
+  cosmo: "Cosmo Router",
+  "hive-gateway": "Hive Gateway",
+  "hive-gateway-router-runtime": "Hive Gateway (Rust QP)",
+  "hive-router": "Hive Router",
+};
+
+export type GatewayName = keyof typeof fullGatewayNames;
 
 export function fullGatewayName(name: GatewayName) {
-  if (name === "cosmo") {
-    return "Cosmo Router";
-  }
-
-  if (name === "grafbase") {
-    return "Grafbase Gateway";
-  }
-
-  if (name === "apollo-router") {
-    return "Apollo Router";
-  }
-
-  return "Hive Router";
+  return fullGatewayNames[name];
 }
 
-export interface MetricRecord {
-  tick: number;
-  cosmo: number;
-  cosmoVus: number;
-  grafbase: number;
-  grafbaseVus: number;
-  "apollo-router": number;
-  "apollo-routerVus": number;
-  "hive-router": number;
-  "hive-routerVus": number;
-}
+export type MetricRecord = { tick: number } & Record<
+  GatewayName | `${GatewayName}Vus`,
+  number
+>;
 
-const allGateways: GatewayName[] = ["cosmo", "grafbase", "apollo-router", "hive-router"];
+export const allGateways = Object.keys(fullGatewayNames) as GatewayName[];
 
 // Create maps to group values by tick for each metric.
 // For each tick we store an object that maps each gateway to an object containing
@@ -255,9 +200,13 @@ export const chartConfig = {
     label: "Apollo Router",
     color: "#fc5200",
   },
-  grafbase: {
-    label: "Grafbase",
-    color: "#4A9C6D",
+  ["hive-gateway"]: {
+    label: "Hive Gateway",
+    color: "#38bdf8",
+  },
+  ["hive-gateway-router-runtime"]: {
+    label: "Hive Gateway (Rust QP)",
+    color: "#a78bfa",
   },
   vus: {
     label: "VUS",
