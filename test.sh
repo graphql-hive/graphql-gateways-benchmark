@@ -203,21 +203,83 @@ set_affinity_group() {
   done <<< "$pids"
 }
 
-set_affinity_pids() {
-  local pids="$1" cpus="$2"
-  [[ -z "${pids//[[:space:]]/}" || -z "$cpus" ]] && return 0
-  ! $HAS_TASKSET && return 0
-  for pid in $pids; do
-    taskset -apc "$cpus" "$pid" >/dev/null 2>&1 || true
-  done
-}
+SUBGRAPHS_PID=""
+GATEWAY_LEADER_PID=""
+GATEWAY_PGID=""
+MONITOR_PID=""
 
-SUBGRAPHS_PIDS="$(pgrep -x subgraphs 2>/dev/null || true)"
-if [[ -n "$SUBGRAPHS_PIDS" ]]; then
-  set_affinity_pids "$SUBGRAPHS_PIDS" "$SUBGRAPHS_CPUSET"
-else
-  echo "WARN: Could not find the running subgraphs process; subgraph CPU will not be pinned or monitored." >&2
+cleanup() {
+  echo ""
+  echo "Cleaning up ..."
+  if [[ -n "${MONITOR_PID:-}" ]] && ps -p "$MONITOR_PID" >/dev/null 2>&1; then
+    echo "Stopping monitor (PID $MONITOR_PID) ..."
+    kill "$MONITOR_PID" >/dev/null 2>&1 || true
+    wait "$MONITOR_PID" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "${GATEWAY_PGID:-}" ]]; then
+    echo "Stopping gateway group (-$GATEWAY_PGID) ..."
+    kill -TERM "-$GATEWAY_PGID" >/dev/null 2>&1 || true
+    sleep 2
+    kill -KILL "-$GATEWAY_PGID" >/dev/null 2>&1 || true
+  elif [[ -n "${GATEWAY_LEADER_PID:-}" ]] &&
+       ps -p "$GATEWAY_LEADER_PID" >/dev/null 2>&1; then
+    echo "Stopping gateway process tree (PID $GATEWAY_LEADER_PID) ..."
+    pkill -P "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+    kill -TERM "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+    sleep 2
+    kill -KILL "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "${SUBGRAPHS_PID:-}" ]] &&
+     ps -p "$SUBGRAPHS_PID" >/dev/null 2>&1; then
+    echo "Stopping subgraphs (PID $SUBGRAPHS_PID) ..."
+    kill -TERM "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
+    for _ in {1..20}; do
+      ps -p "$SUBGRAPHS_PID" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+    kill -KILL "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
+    wait "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if pgrep -x subgraphs >/dev/null 2>&1; then
+  echo "Error: a subgraphs process is already running. Stop it before starting a test." >&2
+  exit 1
 fi
+
+echo "Building subgraphs ..."
+(cd "$SCRIPT_DIR" && cargo build --release -p subgraphs)
+
+echo "Starting subgraphs ..."
+subgraphs_cmd=(env PORT=4200 "$SCRIPT_DIR/target/release/subgraphs")
+if $HAS_TASKSET && [[ -n "$SUBGRAPHS_CPUSET" ]]; then
+  subgraphs_cmd=("taskset" "-c" "$SUBGRAPHS_CPUSET" "${subgraphs_cmd[@]}")
+fi
+"${subgraphs_cmd[@]}" >"$SCRIPT_DIR/subgraphs.log" 2>&1 &
+SUBGRAPHS_PID=$!
+
+SUBGRAPHS_READY=false
+for _ in {1..60}; do
+  if curl -fsS --max-time 1 http://127.0.0.1:4200/health >/dev/null 2>&1; then
+    SUBGRAPHS_READY=true
+    break
+  fi
+  if ! ps -p "$SUBGRAPHS_PID" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+if ! $SUBGRAPHS_READY; then
+  echo "Error: subgraphs failed to become ready. See '$SCRIPT_DIR/subgraphs.log'." >&2
+  exit 1
+fi
+
+SUBGRAPHS_PIDS="$SUBGRAPHS_PID"
 
 cd "$GATEWAY_DIR"
 
@@ -284,37 +346,6 @@ if [[ -n "$GATEWAY_PGID" ]]; then
 else
   echo "Gateway Leader PID: $GATEWAY_LEADER_PID"
 fi
-
-# Cleanup handler to stop all related processes.
-cleanup() {
-  echo ""
-  echo "Cleaning up ..."
-  if [[ -n "${MONITOR_PID:-}" ]] && ps -p "$MONITOR_PID" >/dev/null 2>&1; then
-    echo "Stopping monitor (PID $MONITOR_PID) ..."
-    kill "$MONITOR_PID" >/dev/null 2>&1 || true
-  fi
-
-  # Check if gateway process exists before trying to kill.
-  if ! ps -p "$GATEWAY_LEADER_PID" >/dev/null 2>&1; then
-    return # Gateway process is already gone.
-  fi
-
-  if [[ -n "$GATEWAY_PGID" ]]; then
-    echo "Stopping gateway group (-$GATEWAY_PGID) ..."
-    kill -TERM "-$GATEWAY_PGID" >/dev/null 2>&1 || true
-    sleep 2
-    kill -KILL "-$GATEWAY_PGID" >/dev/null 2>&1 || true
-  else
-    # Without a PGID, we kill the process tree starting from the leader PID.
-    # This is a fallback for non-Linux systems.
-    echo "Stopping gateway process tree (PID $GATEWAY_LEADER_PID) ..."
-    pkill -P "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true # Kill children
-    kill -TERM "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
-    sleep 2
-    kill -KILL "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT INT TERM
 
 if [[ "$LOAD_MODE" == "planning" ]]; then
   # The planning benchmark sends requests from k6's setup() right away, so

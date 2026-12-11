@@ -73,7 +73,7 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
 - CPU core detection commands (`nproc`, `sysctl`)
 - Shell scripts with Unix-specific functionality
 
-**CPU Pinning Behavior**: If `taskset` and `setsid` are not available on your system, the benchmark will still run but processes will not be pinned to specific CPU cores. In this case, both k6 (load generator) and the gateway processes will run on all available cores, which may result in less consistent performance measurements due to CPU contention and context switching.
+**CPU Pinning Behavior**: If `taskset` and `setsid` are not available on your system, the benchmark will still run but processes will not be pinned to specific CPU cores. In this case, k6 (load generator), subgraphs, and gateway processes will run on all available cores, which may result in less consistent performance measurements due to CPU contention and context switching.
 
 ## Usage
 
@@ -83,15 +83,8 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
     make install
     ```
 
-2.  **Run the Subgraphs**:
-    The subgraphs need to be running for the gateways to connect to them.
-    ```bash
-    make run-subgraphs
-    ```
-    This command will block, so run it in a separate terminal.
-
-3.  **Run Benchmarks**:
-    You can test a single gateway or all of them. You must specify a testing mode: `constant`, `stress`, `planning` or `planning-large`.
+2.  **Run Benchmarks**:
+    Each test builds and starts the subgraphs before starting the gateway, then stops both when the test ends. You can test a single gateway or all of them. Specify a testing mode: `constant`, `stress`, `planning` or `planning-large`.
 
     *   **Test a single gateway:**
         ```bash
@@ -125,7 +118,7 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
      k6 and the subgraphs and the remaining cores to the gateway. `CPU_LIMIT`
      limits how many available logical CPUs are considered.
 
-4.  **View Summary Manually**:
+3.  **View Summary Manually**:
     If you have already run the tests and just want to see the summary table again:
     ```bash
     cargo run -p toolkit summary
