@@ -12,7 +12,7 @@ use std::{
     env::var,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
+        Mutex, OnceLock,
     },
     time::Instant,
 };
@@ -42,6 +42,7 @@ struct Fetch {
 static TRACING: AtomicBool = AtomicBool::new(false);
 static TRACE_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static TRACE: Mutex<Option<(Instant, Vec<Fetch>)>> = Mutex::new(None);
+static SUBGRAPH_DELAY_MS: OnceLock<u64> = OnceLock::new();
 
 async fn trace_start(Query(params): Query<HashMap<String, String>>) -> &'static str {
     let delay_ms = params
@@ -82,12 +83,14 @@ async fn trace_stop() -> ([(header::HeaderName, &'static str); 1], String) {
 }
 
 async fn delay_middleware(req: Request, next: Next) -> Response {
-    let delay_ms: Option<u64> = std::env::var("SUBGRAPH_DELAY_MS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|d| *d != 0);
+    let delay_ms = *SUBGRAPH_DELAY_MS.get_or_init(|| {
+        std::env::var("SUBGRAPH_DELAY_MS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
+    });
 
-    if let Some(delay_ms) = delay_ms {
+    if delay_ms != 0 {
         tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
     }
 

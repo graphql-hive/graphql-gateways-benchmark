@@ -4,6 +4,5 @@ supergraph:
 log:
   level: info
 traffic_shaping:
-  router:
-    dedupe:
-      enabled: true
+  entity_reuse: true
+  http_client_mode: per_worker

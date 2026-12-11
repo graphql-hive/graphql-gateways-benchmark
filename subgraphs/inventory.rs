@@ -100,7 +100,7 @@ impl Query {
     async fn find_product_by_id(&self, upc: ID) -> Product {
         INVENTORY
             .iter()
-            .find(|product| product.upc == upc.to_string())
+            .find(|product| product.upc == upc.as_str())
             .unwrap()
             .clone()
     }
