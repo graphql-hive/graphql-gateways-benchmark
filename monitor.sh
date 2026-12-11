@@ -136,6 +136,7 @@ sum_cpu_rss() {
       fi
       rss=$((rss + ${rss_value:-0}))
     done
+    ROLE_SAMPLE_TIME_NS="$(date +%s%N)"
     case "$role" in
       gateway) previous="${PREVIOUS_GATEWAY_TICKS:-$ticks}" ;;
       subgraphs) previous="${PREVIOUS_SUBGRAPH_TICKS:-$ticks}" ;;
@@ -145,21 +146,21 @@ sum_cpu_rss() {
     case "$role" in
       gateway)
         PREVIOUS_GATEWAY_TICKS="$ticks"
-        previous_ns="${PREVIOUS_GATEWAY_NS:-$SAMPLE_TIME_NS}"
-        PREVIOUS_GATEWAY_NS="$SAMPLE_TIME_NS"
+        previous_ns="${PREVIOUS_GATEWAY_NS:-$ROLE_SAMPLE_TIME_NS}"
+        PREVIOUS_GATEWAY_NS="$ROLE_SAMPLE_TIME_NS"
         ;;
       subgraphs)
         PREVIOUS_SUBGRAPH_TICKS="$ticks"
-        previous_ns="${PREVIOUS_SUBGRAPH_NS:-$SAMPLE_TIME_NS}"
-        PREVIOUS_SUBGRAPH_NS="$SAMPLE_TIME_NS"
+        previous_ns="${PREVIOUS_SUBGRAPH_NS:-$ROLE_SAMPLE_TIME_NS}"
+        PREVIOUS_SUBGRAPH_NS="$ROLE_SAMPLE_TIME_NS"
         ;;
       k6)
         PREVIOUS_K6_TICKS="$ticks"
-        previous_ns="${PREVIOUS_K6_NS:-$SAMPLE_TIME_NS}"
-        PREVIOUS_K6_NS="$SAMPLE_TIME_NS"
+        previous_ns="${PREVIOUS_K6_NS:-$ROLE_SAMPLE_TIME_NS}"
+        PREVIOUS_K6_NS="$ROLE_SAMPLE_TIME_NS"
         ;;
     esac
-    elapsed_ns=$((SAMPLE_TIME_NS - previous_ns))
+    elapsed_ns=$((ROLE_SAMPLE_TIME_NS - previous_ns))
     CPU_RESULT="$(awk -v delta="$delta" -v hz="$CLK_TCK" -v elapsed_ns="$elapsed_ns" \
       'BEGIN { printf("%.2f", (elapsed_ns > 0 ? delta / hz / (elapsed_ns / 1000000000) * 100 : 0)) }')"
     RSS_RESULT="$rss"
