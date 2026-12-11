@@ -113,11 +113,14 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
         make test-all mode=planning
         ```
 
-     CPU allocation can be overridden with `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, and
-     `GATEWAY_CPUSET` (Linux logical CPU IDs/ranges). By default, Linux detects
-     available CPU affinity and topology, then assigns whole physical cores to
-     k6 and the subgraphs and the remaining cores to the gateway. `CPU_LIMIT`
-     limits how many available logical CPUs are considered.
+      CPU allocation can be overridden with `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, and
+      `GATEWAY_CPUSET` (Linux logical CPU IDs/ranges). By default, Linux detects
+      available CPU affinity and topology, then assigns whole physical cores to
+      k6 and the subgraphs and the remaining cores to the gateway. `CPU_LIMIT`
+      limits how many available logical CPUs are considered. CI uses
+      `LOAD_CORE_COUNT=1`, `SUBGRAPHS_CORE_COUNT=2`, and `GATEWAY_CORE_COUNT=1`
+      within an eight-logical-CPU budget; the gateway is further restricted to
+      one logical CPU so the subgraphs and load generator have more headroom.
 
 3.  **View Summary Manually**:
     If you have already run the tests and just want to see the summary table again:

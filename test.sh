@@ -170,6 +170,66 @@ else
   default_gateway="$default_load"
 fi
 
+# Optional role allocation by physical-core groups. If the requested number of
+# groups is not available, fall back to disjoint logical CPUs when possible.
+if [[ -n "${LOAD_CORE_COUNT:-}${SUBGRAPHS_CORE_COUNT:-}${GATEWAY_CORE_COUNT:-}" ]]; then
+  load_core_count="${LOAD_CORE_COUNT:-1}"
+  subgraphs_core_count="${SUBGRAPHS_CORE_COUNT:-1}"
+  gateway_core_count="${GATEWAY_CORE_COUNT:-1}"
+  if [[ "$load_core_count" =~ ^[1-9][0-9]*$ &&
+        "$subgraphs_core_count" =~ ^[1-9][0-9]*$ &&
+        "$gateway_core_count" =~ ^[1-9][0-9]*$ ]]; then
+    requested_core_count=$((load_core_count + subgraphs_core_count + gateway_core_count))
+    automatic_load="$default_load"
+    automatic_subgraphs="$default_subgraphs"
+    automatic_gateway="$default_gateway"
+    default_load=""
+    default_subgraphs=""
+    default_gateway=""
+    if ((${#CORE_KEYS[@]} >= requested_core_count)); then
+      core_index=0
+      for ((i = 0; i < load_core_count; i++)); do
+        default_load+="${default_load:+,}${CORE_CPU_LISTS[$core_index]}"
+        core_index=$((core_index + 1))
+      done
+      for ((i = 0; i < subgraphs_core_count; i++)); do
+        default_subgraphs+="${default_subgraphs:+,}${CORE_CPU_LISTS[$core_index]}"
+        core_index=$((core_index + 1))
+      done
+      for ((i = 0; i < gateway_core_count; i++)); do
+        default_gateway+="${default_gateway:+,}${CORE_CPU_LISTS[$core_index]}"
+        core_index=$((core_index + 1))
+      done
+      if [[ "${GATEWAY_LOGICAL_CPUS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        IFS=',' read -ra gateway_cpus <<< "$default_gateway"
+        default_gateway="$(IFS=,; echo "${gateway_cpus[*]:0:GATEWAY_LOGICAL_CPUS}")"
+      fi
+    elif ((${#AVAILABLE_CPUS[@]} >= requested_core_count)); then
+      echo "WARN: Requested role core groups are unavailable; assigning disjoint logical CPUs instead." >&2
+      cpu_index=0
+      for ((i = 0; i < load_core_count; i++)); do
+        default_load+="${default_load:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        cpu_index=$((cpu_index + 1))
+      done
+      for ((i = 0; i < subgraphs_core_count; i++)); do
+        default_subgraphs+="${default_subgraphs:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        cpu_index=$((cpu_index + 1))
+      done
+      for ((i = 0; i < gateway_core_count; i++)); do
+        default_gateway+="${default_gateway:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        cpu_index=$((cpu_index + 1))
+      done
+    else
+      echo "WARN: Not enough CPUs for requested role allocation; using automatic allocation." >&2
+      default_load="$automatic_load"
+      default_subgraphs="$automatic_subgraphs"
+      default_gateway="$automatic_gateway"
+    fi
+  else
+    echo "WARN: LOAD_CORE_COUNT, SUBGRAPHS_CORE_COUNT, and GATEWAY_CORE_COUNT must be positive integers." >&2
+  fi
+fi
+
 LOAD_CPUSET="${LOAD_CPUSET:-$default_load}"
 SUBGRAPHS_CPUSET="${SUBGRAPHS_CPUSET:-$default_subgraphs}"
 GATEWAY_CPUSET="${GATEWAY_CPUSET:-$default_gateway}"

@@ -35,7 +35,7 @@ jobs:
       time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
       scenarioName: constant-vus-over-time
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      cpuLimit: 8
       fork: 2
       memoryLimit: 6gb
       mode: constant
@@ -139,7 +139,7 @@ jobs:
       time: 60s
       scenarioName: ramping-vus
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      cpuLimit: 8
       fork: 3
       memoryLimit: 8gb
       mode: stress
@@ -177,7 +177,7 @@ jobs:
       time: 0s
       scenarioName: query-planning
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      cpuLimit: 8
       fork: 2
       memoryLimit: 6gb
       mode: planning
@@ -215,7 +215,7 @@ jobs:
       time: 0s
       scenarioName: query-planning-large
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      cpuLimit: 8
       fork: 2
       memoryLimit: 6gb
       mode: planning-large

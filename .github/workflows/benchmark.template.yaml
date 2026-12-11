@@ -68,12 +68,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
 
-      - name: run subgraphs
-        run: |
-          make run-subgraphs &
-        env:
-          SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
-
       - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
 
       - name: install
@@ -83,11 +77,6 @@ jobs:
       - name: Run Metrics Services
         run: ./scripts/setup-metrics.sh
 
-      - name: wait for subgraphs
-        uses: iFaxity/wait-on-action@main
-        with:
-          resource: http://localhost:4200/health
-
       - name: run benchmark (${{ inputs.time }})
         timeout-minutes: 600
         run: make test gateway=${{ inputs.gateway }} mode=${{ inputs.mode }}
@@ -96,6 +85,11 @@ jobs:
           BENCH_OVER_TIME: ${{ inputs.time }}
           MEM_LIMIT: ${{ inputs.memoryLimit }}
           CPU_LIMIT: ${{ inputs.cpuLimit }}
+          LOAD_CORE_COUNT: 1
+          SUBGRAPHS_CORE_COUNT: 2
+          GATEWAY_CORE_COUNT: 1
+          GATEWAY_LOGICAL_CPUS: 1
+          SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
           FORK: ${{ inputs.fork }}
           WAIT_FOR_URL: ${{ inputs.waitForUrl }}
 
