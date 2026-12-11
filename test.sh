@@ -13,6 +13,7 @@ set -Eeuo pipefail
 #   LOAD_MODE="constant"        # "constant", "stress", "planning" or "planning-large"
 #   PLANNING_ITERATIONS=1000    # planning modes: measured iterations per query tier
 #                               # (default: 1000, or 200 for planning-large)
+#   SKIP_BUILD=1                # use prebuilt target/release/{subgraphs,toolkit}
 
 command -v realpath >/dev/null || { echo "realpath required"; exit 1; }
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
@@ -269,6 +270,7 @@ GATEWAY_PGID=""
 MONITOR_PID=""
 
 cleanup() {
+  local exit_code=$?
   echo ""
   echo "Cleaning up ..."
   if [[ -n "${MONITOR_PID:-}" ]] && ps -p "$MONITOR_PID" >/dev/null 2>&1; then
@@ -302,6 +304,13 @@ cleanup() {
     kill -KILL "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
     wait "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
   fi
+
+  if ((exit_code != 0)) &&
+     [[ -n "${GATEWAY_LEADER_PID:-}" ]] &&
+     [[ -s "$GATEWAY_DIR/gateway_log.txt" ]]; then
+    echo "Gateway log tail ($GATEWAY_DIR/gateway_log.txt):" >&2
+    tail -n 100 "$GATEWAY_DIR/gateway_log.txt" >&2 || true
+  fi
 }
 print_peak_resource_usage() {
   awk -F, '
@@ -332,8 +341,12 @@ if pgrep -x subgraphs >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Building subgraphs ..."
-(cd "$SCRIPT_DIR" && cargo build --release -p subgraphs)
+# CI builds these once in a separate job and sets SKIP_BUILD=1.
+if [[ -z "${SKIP_BUILD:-}" ]]; then
+  echo "Building subgraphs and toolkit ..."
+  (cd "$SCRIPT_DIR" && cargo build --release -p subgraphs -p toolkit)
+fi
+TOOLKIT="$SCRIPT_DIR/target/release/toolkit"
 
 echo "Starting subgraphs ..."
 subgraphs_cmd=(env PORT=4200 "$SCRIPT_DIR/target/release/subgraphs")
@@ -474,7 +487,7 @@ if [[ "$LOAD_MODE" == "planning" ]]; then
   fi
 
   echo "Summary:"
-  cargo run -p toolkit planning-report "$(pwd)" "$PLANNING_SCENARIO"
+  "$TOOLKIT" planning-report "$(pwd)" "$PLANNING_SCENARIO"
 
   echo "Planning test for gateway '$GATEWAY_NAME' completed successfully."
   exit 0
@@ -551,6 +564,6 @@ if [[ "${CI:-}" == "true" ]]; then
 
 fi
 echo "Summary:"
-cargo run -p toolkit report "$(pwd)"
+"$TOOLKIT" report "$(pwd)"
 
 echo "Test for gateway '$GATEWAY_NAME' completed successfully."

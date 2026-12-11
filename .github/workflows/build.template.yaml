@@ -1,0 +1,31 @@
+on:
+  workflow_call: {}
+
+jobs:
+  build:
+    # Oldest glibc we run on, so the binaries also work on newer runners.
+    runs-on: ubuntu-22.04
+    name: build
+    steps:
+      - name: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: setup rust
+        uses: actions-rs/toolchain@16499b5e05bf2e26879000db0c1d13f7e13fa3af # v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+
+      - name: build subgraphs and toolkit
+        run: cargo build --release -p subgraphs -p toolkit
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: binaries
+          retention-days: 1
+          path: |
+            target/release/subgraphs
+            target/release/toolkit

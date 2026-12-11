@@ -27,13 +27,13 @@ jobs:
           path: artifacts
           pattern: ${{ inputs.scenarioName }}_*
 
-      - uses: actions-rs/toolchain@16499b5e05bf2e26879000db0c1d13f7e13fa3af # v1
+      - name: download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          profile: minimal
-          toolchain: stable
-          override: true
+          name: binaries
+          path: target/release
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - run: chmod +x target/release/toolkit
 
       - name: generate report
         run: |
@@ -51,7 +51,7 @@ jobs:
             echo
             echo "**Plan quality** is what the subgraphs saw while the query ran once: the subgraph fetches the gateway sent, and the longest chain of fetches that had to wait for one another (sequential steps)."
             echo
-            cargo run -q -p toolkit planning-summary ${{ steps.download.outputs.download-path }} ${{ inputs.planningScenario }}
+            ./target/release/toolkit planning-summary ${{ steps.download.outputs.download-path }} ${{ inputs.planningScenario }}
           } > result.md
         env:
           SCENARIO_ARTIFACTS_PREFIX: ${{ inputs.scenarioName }}_

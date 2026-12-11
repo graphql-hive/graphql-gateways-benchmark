@@ -59,14 +59,14 @@ jobs:
           ./scripts/install-chrome.sh
           npx patch-package
 
-      - name: setup rust
-        uses: actions-rs/toolchain@16499b5e05bf2e26879000db0c1d13f7e13fa3af # v1
+      # Built once by build.template.yaml: subgraphs and toolkit.
+      - name: download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          profile: minimal
-          toolchain: stable
-          override: true
+          name: binaries
+          path: target/release
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - run: chmod +x target/release/subgraphs target/release/toolkit
 
       - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
 
@@ -92,6 +92,7 @@ jobs:
           SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
           FORK: ${{ inputs.fork }}
           WAIT_FOR_URL: ${{ inputs.waitForUrl }}
+          SKIP_BUILD: 1
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: always()

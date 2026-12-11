@@ -12,9 +12,13 @@ jobs:
   decide-runner:
     uses: ./.github/workflows/decide-runner.template.yaml
 
+  build:
+    uses: ./.github/workflows/build.template.yaml
+
   constant-vus-over-time:
     needs:
       - decide-runner
+      - build
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +39,7 @@ jobs:
       time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
       scenarioName: constant-vus-over-time
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 8
+      cpuLimit: 4
       fork: 2
       memoryLimit: 6gb
       mode: constant
@@ -119,6 +123,7 @@ jobs:
   ramping-vus:
     needs:
       - decide-runner
+      - build
     strategy:
       fail-fast: false
       matrix:
@@ -139,7 +144,7 @@ jobs:
       time: 60s
       scenarioName: ramping-vus
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 8
+      cpuLimit: 4
       fork: 3
       memoryLimit: 8gb
       mode: stress
@@ -155,6 +160,7 @@ jobs:
   query-planning:
     needs:
       - decide-runner
+      - build
     strategy:
       fail-fast: false
       matrix:
@@ -177,7 +183,7 @@ jobs:
       time: 0s
       scenarioName: query-planning
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 8
+      cpuLimit: 4
       fork: 2
       memoryLimit: 6gb
       mode: planning
@@ -193,6 +199,7 @@ jobs:
   query-planning-large:
     needs:
       - decide-runner
+      - build
     strategy:
       fail-fast: false
       matrix:
@@ -215,7 +222,7 @@ jobs:
       time: 0s
       scenarioName: query-planning-large
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 8
+      cpuLimit: 4
       fork: 2
       memoryLimit: 6gb
       mode: planning-large
