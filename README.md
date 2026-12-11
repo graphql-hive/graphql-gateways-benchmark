@@ -28,7 +28,7 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 
 - **`Makefile`**: Provides convenient commands (`install`, `run-subgraphs`, `test`, `test-all`) that orchestrate the entire benchmarking workflow
 - **`test.sh`**: Main test orchestration script that manages gateway lifecycle, CPU pinning, and resource monitoring
-- **`monitor.sh`**: Continuous monitoring script that tracks CPU and memory usage of gateway processes and collects k6 performance metrics via REST API
+- **`monitor.sh`**: Samples gateway, subgraph, and k6 CPU/RSS separately, alongside k6 performance metrics
 - **`k6.js`**: Load testing script that defines the GraphQL queries and load patterns (constant or stress testing modes)
 - **`toolkit`**: Rust-based CLI utility for processing raw data and generating reports
 
@@ -37,9 +37,10 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 1.  **Gateway Setup**: The `test.sh` script starts the gateway server using `setsid` for process group management and optionally pins it to specific CPU cores using `taskset`
 2.  **Warmup Phase**: A brief warmup period with constant load to stabilize the gateway before measurement begins
 3.  **Monitoring**: The `monitor.sh` script continuously tracks:
-     - CPU and memory usage of the gateway process group
+     - CPU and memory usage of the gateway, subgraph server, and k6 load generator in `gateways/<gateway>/resources.csv`
+     - CPU allocation by physical core on Linux, keeping load generation, subgraphs, and gateway separate when at least three cores are available
      - k6 performance metrics (VUs, RPS, P95 latency, success rate) via k6's REST API
-     - All data is logged to `data.csv` with timestamps
+     - k6 metrics and gateway CPU/RSS remain in `data.csv`; per-process-group resource samples are in `resources.csv`
 4.  **Load Testing**: The `k6` tool executes the specified test mode (constant or stress) while monitoring continues, saving detailed results to `k6_summary.json`
 5.  **Data Processing**: The `toolkit` utility processes the raw monitoring data (`data.csv`) and k6 results (`k6_summary.json`) to generate a unified `stats.json` with key metrics
 6.  **Report Generation**: The `toolkit` provides summary views aggregating results across all tested gateways into comparative tables
@@ -117,6 +118,12 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
         make test-all mode=stress
         make test-all mode=planning
         ```
+
+     CPU allocation can be overridden with `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, and
+     `GATEWAY_CPUSET` (Linux logical CPU IDs/ranges). By default, Linux detects
+     available CPU affinity and topology, then assigns whole physical cores to
+     k6 and the subgraphs and the remaining cores to the gateway. `CPU_LIMIT`
+     limits how many available logical CPUs are considered.
 
 4.  **View Summary Manually**:
     If you have already run the tests and just want to see the summary table again:
@@ -226,4 +233,3 @@ The subgraphs themselves are mocks: the `subgraphs` binary turns every SDL file 
 `apollo-router-v3` and `apollo-router-v3-incremental` both run Apollo Router's v3 development branch (`dev-v3.x`), built from source at the commit pinned in their `install.sh` (`scripts/install-apollo-router-from-source.sh` needs a Rust toolchain and takes several minutes the first time). The only difference is that `apollo-router-v3-incremental` enables the new incremental (BULB) query planner (`supergraph.query_planning.incremental_planner.enabled: true`, default `beam_width: 16` and `fuel: 5000`). It builds plans field by field with bounded backtracking instead of exhaustively enumerating plan candidates.
 
 The incremental planner targets large supergraphs, where exhaustively enumerating plan candidates gets expensive. The 4-subgraph schema used here is small, so expect the two variants to be close.
-

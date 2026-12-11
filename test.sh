@@ -3,8 +3,10 @@ set -Eeuo pipefail
 
 # Usage: ./test.sh <gateway_name>
 # Optional env:
-#   GATEWAY_CPUSET="0-2"   # CPU cores for the gateway
-#   LOAD_CPUSET="3"        # CPU cores for k6
+#   GATEWAY_CPUSET="4-15"  # logical CPUs for the gateway
+#   SUBGRAPHS_CPUSET="2-3" # logical CPUs for the subgraphs
+#   LOAD_CPUSET="0-1"      # logical CPUs for k6
+#   CPU_LIMIT=16           # maximum logical CPUs to allocate
 #   WAIT_FOR_URL="http://127.0.0.1:4000/health"  # healthcheck URL
 #   WARMUP_SECONDS=15
 #   MEASURE_SECONDS=60
@@ -53,12 +55,6 @@ WARMUP_SECONDS="${WARMUP_SECONDS:-15}"
 MEASURE_SECONDS="${MEASURE_SECONDS:-60}"
 K6_API_ADDR="127.0.0.1:6565"
 
-EXTRA_OUT=""
-# If it is CI
-if [[ "${CI:-}" == "true" ]]; then
-  EXTRA_OUT=" --out=experimental-prometheus-rw"
-fi
-
 # Check for required commands
 HAS_SETSID=false
 if command -v setsid >/dev/null; then
@@ -73,30 +69,104 @@ fi
 CORES="$(get_logical_cores)"
 echo "Host logical CPU cores: $CORES"
 
-CPU_LIMIT="${CPU_LIMIT:-}"
-if [[ -n "$CPU_LIMIT" ]]; then
-  CORES="$CPU_LIMIT"
-  echo "Using CPU_LIMIT for cores: $CORES"
-fi
-
-# --- Automatic CPU Allocation ---
-# Default LOAD_CPUSET to the first core (0) if not provided by the user.
-LOAD_CPUSET="${LOAD_CPUSET:-0}"
-
-# Default GATEWAY_CPUSET to all other cores if not provided by the user.
-if [[ -z "${GATEWAY_CPUSET:-}" ]]; then
-  if (( CORES > 1 )); then
-    # If more than 1 core, use cores 1 to N-1 for the gateway.
-    GATEWAY_CPUSET="1-$((CORES - 1))"
-  else
-    # On a single-core machine, use core 0 for the gateway as well.
-    # This is not ideal for benchmarking but prevents the script from failing.
-    GATEWAY_CPUSET="0"
+get_available_cpus() {
+  local cpu_list=""
+  if $HAS_TASKSET; then
+    cpu_list="$(taskset -pc "$$" 2>/dev/null | sed 's/.*: //')"
   fi
+  if [[ -z "$cpu_list" ]] && [[ -r /proc/self/status ]]; then
+    cpu_list="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+  fi
+  if [[ -n "$cpu_list" ]]; then
+    local part start end cpu
+    IFS=',' read -ra parts <<< "$cpu_list"
+    for part in "${parts[@]}"; do
+      if [[ "$part" == *-* ]]; then
+        start="${part%-*}"
+        end="${part#*-}"
+        for ((cpu = start; cpu <= end; cpu++)); do AVAILABLE_CPUS+=("$cpu"); done
+      else
+        AVAILABLE_CPUS+=("$part")
+      fi
+    done
+  else
+    for ((cpu = 0; cpu < CORES; cpu++)); do AVAILABLE_CPUS+=("$cpu"); done
+  fi
+
+  if [[ -n "${CPU_LIMIT:-}" ]]; then
+    if (( CPU_LIMIT < ${#AVAILABLE_CPUS[@]} )); then
+      AVAILABLE_CPUS=("${AVAILABLE_CPUS[@]:0:CPU_LIMIT}")
+    fi
+  fi
+}
+
+AVAILABLE_CPUS=()
+get_available_cpus
+
+cpu_is_allowed() {
+  local candidate="$1" allowed
+  for allowed in "${AVAILABLE_CPUS[@]}"; do
+    [[ "$candidate" == "$allowed" ]] && return 0
+  done
+  return 1
+}
+
+# Group logical CPUs by physical core where topology is available, then keep
+# k6 and the subgraphs off the gateway's physical cores by default.
+CORE_KEYS=()
+CORE_CPU_LISTS=()
+if command -v lscpu >/dev/null 2>&1; then
+  while IFS=, read -r cpu core socket online; do
+    [[ "$online" == "Y" ]] && cpu_is_allowed "$cpu" || continue
+    key="$socket:$core"
+    key_index=-1
+    for i in "${!CORE_KEYS[@]}"; do
+      if [[ "${CORE_KEYS[$i]}" == "$key" ]]; then key_index="$i"; break; fi
+    done
+    if ((key_index == -1)); then
+      CORE_KEYS+=("$key")
+      CORE_CPU_LISTS+=("$cpu")
+    else
+      CORE_CPU_LISTS[$key_index]+=",$cpu"
+    fi
+  done < <(lscpu -p=CPU,CORE,SOCKET,ONLINE 2>/dev/null | awk -F, '!/^#/ {print $1 "," $2 "," $3 "," $4}')
 fi
+
+if ((${#CORE_KEYS[@]} == 0)); then
+  for cpu in "${AVAILABLE_CPUS[@]}"; do
+    CORE_KEYS+=("$cpu")
+    CORE_CPU_LISTS+=("$cpu")
+  done
+fi
+
+default_load=""
+default_subgraphs=""
+default_gateway=""
+if ((${#CORE_KEYS[@]} >= 3)); then
+  default_load="${CORE_CPU_LISTS[0]}"
+  default_subgraphs="${CORE_CPU_LISTS[1]}"
+  for core_cpus in "${CORE_CPU_LISTS[@]:2}"; do
+    default_gateway+="${default_gateway:+,}${core_cpus}"
+  done
+elif ((${#CORE_KEYS[@]} == 2)); then
+  echo "WARN: Only two physical cores are available; gateway and subgraphs will share one." >&2
+  default_load="${CORE_CPU_LISTS[0]}"
+  default_subgraphs="${CORE_CPU_LISTS[1]}"
+  default_gateway="$default_subgraphs"
+else
+  echo "WARN: Only one physical core is available; k6, gateway, and subgraphs will share it." >&2
+  default_load="${CORE_CPU_LISTS[0]}"
+  default_subgraphs="$default_load"
+  default_gateway="$default_load"
+fi
+
+LOAD_CPUSET="${LOAD_CPUSET:-$default_load}"
+SUBGRAPHS_CPUSET="${SUBGRAPHS_CPUSET:-$default_subgraphs}"
+GATEWAY_CPUSET="${GATEWAY_CPUSET:-$default_gateway}"
 
 if $HAS_TASKSET; then
   [[ -n "${GATEWAY_CPUSET:-}" ]] && echo "Gateway pinned to CPU set: $GATEWAY_CPUSET"
+  [[ -n "${SUBGRAPHS_CPUSET:-}" ]] && echo "Subgraphs pinned to CPU set: $SUBGRAPHS_CPUSET"
   [[ -n "${LOAD_CPUSET:-}"    ]] && echo "Load gen pinned to CPU set: $LOAD_CPUSET"
 fi
 
@@ -122,6 +192,22 @@ set_affinity_group() {
     taskset -pc "$cpus" "$pid" >/dev/null 2>&1 || true
   done <<< "$pids"
 }
+
+set_affinity_pids() {
+  local pids="$1" cpus="$2"
+  [[ -z "${pids//[[:space:]]/}" || -z "$cpus" ]] && return 0
+  ! $HAS_TASKSET && return 0
+  for pid in $pids; do
+    taskset -apc "$cpus" "$pid" >/dev/null 2>&1 || true
+  done
+}
+
+SUBGRAPHS_PIDS="$(pgrep -x subgraphs 2>/dev/null || true)"
+if [[ -n "$SUBGRAPHS_PIDS" ]]; then
+  set_affinity_pids "$SUBGRAPHS_PIDS" "$SUBGRAPHS_CPUSET"
+else
+  echo "WARN: Could not find the running subgraphs process; subgraph CPU will not be pinned or monitored." >&2
+fi
 
 cd "$GATEWAY_DIR"
 
@@ -248,7 +334,26 @@ echo "Warmup ($WARMUP_SECONDS s) ..."
 maybe_taskset "${LOAD_CPUSET}" k6 run -e SUMMARY_PATH="$(pwd)" \
   -e MODE="constant" -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" -e BENCH_OVER_TIME="${WARMUP_SECONDS}s" "$SCRIPT_DIR/k6.js" >/dev/null
 
-# Start monitor, passing PGID if available, otherwise leader PID.
+# Start the measured load in the background so its CPU and RSS can be sampled.
+export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
+export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
+export START_TIME="$(date +%s)"
+load_cmd=(k6 run)
+if [[ "${CI:-}" == "true" ]]; then
+  load_cmd+=(--out=experimental-prometheus-rw)
+fi
+load_cmd+=(--out "json=$GATEWAY_DIR/k6_metrics.json" --address "$K6_API_ADDR" \
+  -e SUMMARY_PATH="$(pwd)" -e MODE="$LOAD_MODE" \
+  -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" \
+  -e BENCH_OVER_TIME="${MEASURE_SECONDS}s" "$SCRIPT_DIR/k6.js")
+if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
+  taskset -c "$LOAD_CPUSET" "${load_cmd[@]}" &
+else
+  "${load_cmd[@]}" &
+fi
+K6_PID=$!
+
+# Monitor gateway, subgraphs, and load generator while k6 is running.
 monitor_target_opts=()
 if [[ -n "$GATEWAY_PGID" ]]; then
   monitor_target_opts=("-g" "$GATEWAY_PGID")
@@ -256,19 +361,15 @@ else
   monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
 fi
 echo "Starting monitoring for ${monitor_target_opts[0]} ${monitor_target_opts[1]} ..."
-"$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -o data.csv -i "0.2" >/dev/null 2>&1 &
+"$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -l "$K6_PID" -s "$SUBGRAPHS_PIDS" -o data.csv -r resources.csv -i "0.2" >/dev/null 2>&1 &
 MONITOR_PID=$!
 echo "Monitoring started (PID $MONITOR_PID)."
 
-# Measure
 echo "Load test ($MEASURE_SECONDS s) ..."
-
-export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
-export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
-
-export START_TIME="$(date +%s)"
-maybe_taskset "${LOAD_CPUSET}" k6 run$EXTRA_OUT --out json=$GATEWAY_DIR/k6_metrics.json --address "$K6_API_ADDR" -e SUMMARY_PATH="$(pwd)" \
-  -e MODE="$LOAD_MODE" -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" -e BENCH_OVER_TIME="${MEASURE_SECONDS}s" "$SCRIPT_DIR/k6.js"
+wait "$K6_PID"
+sleep 1
+kill "$MONITOR_PID" >/dev/null 2>&1 || true
+wait "$MONITOR_PID" >/dev/null 2>&1 || true
 
 sleep 2
 

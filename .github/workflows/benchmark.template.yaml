@@ -109,6 +109,7 @@ jobs:
             gateways/${{ inputs.gateway }}/gateway_log.txt
             gateways/${{ inputs.gateway }}/*.png
             gateways/${{ inputs.gateway }}/data.csv
+            gateways/${{ inputs.gateway }}/resources.csv
             gateways/${{ inputs.gateway }}/stats.json
             gateways/${{ inputs.gateway }}/k6_planning_summary.json
             gateways/${{ inputs.gateway }}/k6_planning_summary.txt
