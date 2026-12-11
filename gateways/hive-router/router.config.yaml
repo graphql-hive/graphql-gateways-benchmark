@@ -2,7 +2,7 @@ supergraph:
   source: file
   path: ./supergraph.graphql
 log:
-  level: info
+  level: error
 traffic_shaping:
   entity_reuse: true
   http_client_mode: per_worker
