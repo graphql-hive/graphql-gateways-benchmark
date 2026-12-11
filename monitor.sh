@@ -222,16 +222,16 @@ while true; do
   K6_CPU="$CPU_RESULT"
   K6_RSS_KB="$RSS_RESULT"
 
-  # recording only if the VUS is greater than 0
+  # k6 time-series samples only apply while the test has active VUs.
   if [[ $VUS -gt 0 ]]; then
       NOW=$(date +%s)
       ELAPSED=$((NOW - START_TIME))
       echo "$ELAPSED,$VUS,$RPS,$P95_MS,$REQ_SUCCESS_RATE,$CPU,$RSS_KB" >> "$OUTPUT_FILE"
-      COMBINED_CPU="$(awk -v g="$CPU" -v s="$SUBGRAPH_CPU" -v k="$K6_CPU" 'BEGIN { printf("%.2f", g+s+k) }')"
-      COMBINED_RSS_KB=$((RSS_KB + SUBGRAPH_RSS_KB + K6_RSS_KB))
-      RESOURCES_ELAPSED="$(awk -v now="$SAMPLE_TIME_NS" -v start="$START_TIME_NS" 'BEGIN { printf("%.3f", (now-start)/1000000000) }')"
-      echo "$RESOURCES_ELAPSED,$CPU,$RSS_KB,$SUBGRAPH_CPU,$SUBGRAPH_RSS_KB,$K6_CPU,$K6_RSS_KB,$COMBINED_CPU,$COMBINED_RSS_KB" >> "$RESOURCES_FILE"
   fi
+  COMBINED_CPU="$(awk -v g="$CPU" -v s="$SUBGRAPH_CPU" -v k="$K6_CPU" 'BEGIN { printf("%.2f", g+s+k) }')"
+  COMBINED_RSS_KB=$((RSS_KB + SUBGRAPH_RSS_KB + K6_RSS_KB))
+  RESOURCES_ELAPSED="$(awk -v now="$SAMPLE_TIME_NS" -v start="$START_TIME_NS" 'BEGIN { printf("%.3f", (now-start)/1000000000) }')"
+  echo "$RESOURCES_ELAPSED,$CPU,$RSS_KB,$SUBGRAPH_CPU,$SUBGRAPH_RSS_KB,$K6_CPU,$K6_RSS_KB,$COMBINED_CPU,$COMBINED_RSS_KB" >> "$RESOURCES_FILE"
 
   sleep "$INTERVAL"
 done

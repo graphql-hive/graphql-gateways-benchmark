@@ -34,14 +34,15 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 
 ### Benchmark Process
 
-1.  **Gateway Setup**: The `test.sh` script starts the gateway server using `setsid` for process group management and optionally pins it to specific CPU cores using `taskset`
+1.  **Service Setup**: The `test.sh` script builds and starts the subgraphs, then starts the gateway using `setsid` for process group management and optionally pins each role to specific CPU cores using `taskset`. Both services are stopped when the test ends.
 2.  **Warmup Phase**: A brief warmup period with constant load to stabilize the gateway before measurement begins
 3.  **Monitoring**: The `monitor.sh` script continuously tracks:
      - CPU and memory usage of the gateway, subgraph server, and k6 load generator in `gateways/<gateway>/resources.csv`
      - CPU allocation by physical core on Linux, keeping load generation, subgraphs, and gateway separate when at least three cores are available
      - k6 performance metrics (VUs, RPS, P95 latency, success rate) via k6's REST API
      - k6 metrics and gateway CPU/RSS remain in `data.csv`; per-process-group resource samples are in `resources.csv`
-4.  **Load Testing**: The `k6` tool executes the specified test mode (constant or stress) while monitoring continues, saving detailed results to `k6_summary.json`
+     - peak gateway, subgraph, and k6 CPU usage printed after each test run, plus peak gateway RSS
+4.  **Load Testing**: The `k6` tool executes the selected test mode while monitoring continues, saving detailed results to the relevant summary file
 5.  **Data Processing**: The `toolkit` utility processes the raw monitoring data (`data.csv`) and k6 results (`k6_summary.json`) to generate a unified `stats.json` with key metrics
 6.  **Report Generation**: The `toolkit` provides summary views aggregating results across all tested gateways into comparative tables
 

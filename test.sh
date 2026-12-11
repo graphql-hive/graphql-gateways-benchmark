@@ -243,6 +243,26 @@ cleanup() {
     wait "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
   fi
 }
+print_peak_resource_usage() {
+  awk -F, '
+    NR > 1 {
+      if (!seen || $2 > gateway) gateway = $2
+      if (!seen || $3 > gateway_rss) gateway_rss = $3
+      if (!seen || $4 > subgraphs) subgraphs = $4
+      if (!seen || $6 > k6) k6 = $6
+      seen = 1
+    }
+    END {
+      if (seen) {
+        printf "Peak CPU usage: gateway %.2f%%, subgraphs %.2f%%, k6 %.2f%%\n", gateway, subgraphs, k6
+        printf "Peak gateway memory (RSS): %.2f MB\n", gateway_rss / 1024
+      } else {
+        print "Peak resource usage: unavailable (no resource samples)"
+      }
+    }
+  ' resources.csv
+}
+
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -360,8 +380,38 @@ if [[ "$LOAD_MODE" == "planning" ]]; then
   done
 
   echo "Query planning benchmark ..."
-  maybe_taskset "${LOAD_CPUSET}" k6 run -e SUMMARY_PATH="$(pwd)" \
-    -e PLANNING_SCENARIO="$PLANNING_SCENARIO" "$SCRIPT_DIR/k6-planning.js"
+  planning_cmd=(k6 run --address "$K6_API_ADDR" -e SUMMARY_PATH="$(pwd)" \
+    -e PLANNING_SCENARIO="$PLANNING_SCENARIO" "$SCRIPT_DIR/k6-planning.js")
+  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
+    planning_cmd=("taskset" "-c" "$LOAD_CPUSET" "${planning_cmd[@]}")
+  fi
+  "${planning_cmd[@]}" &
+  K6_PID=$!
+
+  monitor_target_opts=()
+  if [[ -n "$GATEWAY_PGID" ]]; then
+    monitor_target_opts=("-g" "$GATEWAY_PGID")
+  else
+    monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
+  fi
+  "$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -l "$K6_PID" \
+    -s "$SUBGRAPHS_PIDS" -o data.csv -r resources.csv -i "0.2" >/dev/null 2>&1 &
+  MONITOR_PID=$!
+
+  planning_exit=0
+  if wait "$K6_PID"; then
+    planning_exit=0
+  else
+    planning_exit=$?
+  fi
+  sleep 0.2
+  kill "$MONITOR_PID" >/dev/null 2>&1 || true
+  wait "$MONITOR_PID" >/dev/null 2>&1 || true
+  MONITOR_PID=""
+  print_peak_resource_usage
+  if (( planning_exit != 0 )); then
+    exit "$planning_exit"
+  fi
 
   echo "Summary:"
   cargo run -p toolkit planning-report "$(pwd)" "$PLANNING_SCENARIO"
@@ -407,28 +457,21 @@ MONITOR_PID=$!
 echo "Monitoring started (PID $MONITOR_PID)."
 
 echo "Load test ($MEASURE_SECONDS s) ..."
-wait "$K6_PID"
+load_exit=0
+if wait "$K6_PID"; then
+  load_exit=0
+else
+  load_exit=$?
+fi
 sleep 1
 kill "$MONITOR_PID" >/dev/null 2>&1 || true
 wait "$MONITOR_PID" >/dev/null 2>&1 || true
+MONITOR_PID=""
 
-awk -F, '
-  NR > 1 {
-    if (!seen || $2 > gateway) gateway = $2
-    if (!seen || $3 > gateway_rss) gateway_rss = $3
-    if (!seen || $4 > subgraphs) subgraphs = $4
-    if (!seen || $6 > k6) k6 = $6
-    seen = 1
-  }
-  END {
-    if (seen) {
-      printf "Peak CPU usage: gateway %.2f%%, subgraphs %.2f%%, k6 %.2f%%\n", gateway, subgraphs, k6
-      printf "Peak gateway memory (RSS): %.2f MB\n", gateway_rss / 1024
-    } else {
-      print "Peak resource usage: unavailable (no resource samples)"
-    }
-  }
-' resources.csv
+print_peak_resource_usage
+if (( load_exit != 0 )); then
+  exit "$load_exit"
+fi
 
 sleep 2
 
