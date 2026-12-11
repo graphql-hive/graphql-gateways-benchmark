@@ -59,20 +59,14 @@ jobs:
           ./scripts/install-chrome.sh
           npx patch-package
 
-      - name: setup rust
-        uses: actions-rs/toolchain@16499b5e05bf2e26879000db0c1d13f7e13fa3af # v1
+      # Built once by build.template.yaml: subgraphs and toolkit.
+      - name: download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          profile: minimal
-          toolchain: stable
-          override: true
+          name: binaries
+          path: target/release
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-
-      - name: run subgraphs
-        run: |
-          make run-subgraphs &
-        env:
-          SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
+      - run: chmod +x target/release/subgraphs target/release/toolkit
 
       - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
 
@@ -83,11 +77,6 @@ jobs:
       - name: Run Metrics Services
         run: ./scripts/setup-metrics.sh
 
-      - name: wait for subgraphs
-        uses: iFaxity/wait-on-action@main
-        with:
-          resource: http://localhost:4200/health
-
       - name: run benchmark (${{ inputs.time }})
         timeout-minutes: 600
         run: make test gateway=${{ inputs.gateway }} mode=${{ inputs.mode }}
@@ -96,8 +85,14 @@ jobs:
           BENCH_OVER_TIME: ${{ inputs.time }}
           MEM_LIMIT: ${{ inputs.memoryLimit }}
           CPU_LIMIT: ${{ inputs.cpuLimit }}
+          LOAD_CORE_COUNT: 1
+          SUBGRAPHS_CORE_COUNT: 2
+          GATEWAY_CORE_COUNT: 1
+          GATEWAY_LOGICAL_CPUS: 1
+          SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
           FORK: ${{ inputs.fork }}
           WAIT_FOR_URL: ${{ inputs.waitForUrl }}
+          SKIP_BUILD: 1
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: always()
@@ -109,4 +104,11 @@ jobs:
             gateways/${{ inputs.gateway }}/gateway_log.txt
             gateways/${{ inputs.gateway }}/*.png
             gateways/${{ inputs.gateway }}/data.csv
+            gateways/${{ inputs.gateway }}/resources.csv
             gateways/${{ inputs.gateway }}/stats.json
+            gateways/${{ inputs.gateway }}/k6_planning_summary.json
+            gateways/${{ inputs.gateway }}/k6_planning_summary.txt
+            gateways/${{ inputs.gateway }}/planning_stats.json
+            gateways/${{ inputs.gateway }}/k6_planning_large_summary.json
+            gateways/${{ inputs.gateway }}/k6_planning_large_summary.txt
+            gateways/${{ inputs.gateway }}/planning_large_stats.json

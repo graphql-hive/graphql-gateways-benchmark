@@ -60,6 +60,7 @@ export function handleSummary(data) {
 
 let printIdentifiersMap = {};
 let runIdentifiersMap = {};
+let requestId = 0;
 
 function printOnce(identifier, ...args) {
   if (printIdentifiersMap[identifier]) {
@@ -166,11 +167,8 @@ function handleBenchmarkSummary(data, additionalContext = {}) {
 }
 
 function sendGraphQLRequest() {
-  const res = http.post(
-    endpoint,
-    graphqlRequest.payload,
-    graphqlRequest.params
-  );
+  graphqlRequest.params.headers.Authorization = `Bearer ${__VU || "setup"}-${requestId++}`;
+  const res = http.post(endpoint, graphqlRequest.payload, graphqlRequest.params);
 
   return res;
 }
