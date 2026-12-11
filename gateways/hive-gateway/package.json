@@ -2,7 +2,7 @@
   "name": "hive-gateway",
   "version": "0.0.0",
   "scripts": {
-    "start": "hive-gateway supergraph supergraph.graphql --jit"
+    "start": "hive-gateway supergraph supergraph.graphql"
   },
   "dependencies": {
     "@graphql-hive/gateway": "3.1.0-rc-b4c8ff2a7386002f585a936ea708faae5d007e16",
