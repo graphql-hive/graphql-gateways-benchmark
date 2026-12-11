@@ -160,7 +160,10 @@ fn summary() {
                 continue;
             }
 
-            let stats = read_file(&format!("{}/stats.json", gateway.path().display()));
+            let stats_path = gateway.path().join("stats.json");
+            let Ok(stats) = std::fs::read_to_string(stats_path) else {
+                continue;
+            };
             let stats: Stats = sonic_rs::from_str(&stats).unwrap();
             reports.push((gateway.file_name().to_string_lossy().into_owned(), stats));
         }

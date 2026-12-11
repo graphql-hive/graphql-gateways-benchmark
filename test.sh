@@ -142,7 +142,17 @@ fi
 default_load=""
 default_subgraphs=""
 default_gateway=""
-if ((${#CORE_KEYS[@]} >= 3)); then
+if ((${#CORE_KEYS[@]} < 3 && ${#AVAILABLE_CPUS[@]} >= 3)); then
+  # With too few physical cores to reserve one whole core per role, allocate
+  # disjoint logical CPUs instead. This preserves a 2-CPU gateway on a
+  # four-logical-CPU runner, though SMT siblings may still contend physically.
+  echo "WARN: Fewer than three physical cores are available; roles will use disjoint logical CPUs and may share SMT cores." >&2
+  default_load="${AVAILABLE_CPUS[0]}"
+  default_subgraphs="${AVAILABLE_CPUS[1]}"
+  for cpu in "${AVAILABLE_CPUS[@]:2}"; do
+    default_gateway+="${default_gateway:+,}${cpu}"
+  done
+elif ((${#CORE_KEYS[@]} >= 3)); then
   default_load="${CORE_CPU_LISTS[0]}"
   default_subgraphs="${CORE_CPU_LISTS[1]}"
   for core_cpus in "${CORE_CPU_LISTS[@]:2}"; do

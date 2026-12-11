@@ -29,8 +29,9 @@ test-all:
 		echo "Usage: make test-all mode=<constant|stress|planning|planning-large>"; \
 		exit 1; \
 	fi
-	@for gateway in $(shell ls ./gateways); do \
-		if [ -d ./gateways/$$gateway ]; then \
+	@for run_script in ./gateways/*/run.sh; do \
+		if [ -x "$$run_script" ]; then \
+			gateway=$$(basename $$(dirname "$$run_script")); \
 			echo "Testing $$gateway"; \
 			make test gateway=$$gateway mode=$(mode) || exit 1; \
 			echo "\n"; \
