@@ -25,7 +25,6 @@ jobs:
           - hive-gateway-router-runtime
           - hive-router
           - cosmo
-          - grafbase
     uses: ./.github/workflows/benchmark.template.yaml
     with:
       gateway: ${{ matrix.directory }}
@@ -60,7 +59,6 @@ jobs:
   #         - hive-gateway-router-runtime
   #         - hive-router
   #         - cosmo
-  #         - grafbase
   #   uses: ./.github/workflows/benchmark.template.yaml
   #   with:
   #     gateway: ${{ matrix.directory }}
@@ -93,7 +91,6 @@ jobs:
   #         - hive-gateway-router-runtime
   #         - hive-router
   #         - cosmo
-  #         - grafbase
   #   uses: ./.github/workflows/benchmark.template.yaml
   #   with:
   #     gateway: ${{ matrix.directory }}
@@ -127,7 +124,6 @@ jobs:
           - hive-gateway-router-runtime
           - hive-router
           - cosmo
-          - grafbase
     uses: ./.github/workflows/benchmark.template.yaml
     with:
       gateway: ${{ matrix.directory }}
