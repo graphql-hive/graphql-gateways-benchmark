@@ -1,9 +1,9 @@
 use async_graphql_axum::GraphQL;
 use axum::{
     extract::{Query, Request},
-    http::header,
+    http::{header, StatusCode},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::post_service,
     Router,
 };
@@ -83,6 +83,15 @@ async fn trace_stop() -> ([(header::HeaderName, &'static str); 1], String) {
 }
 
 async fn delay_middleware(req: Request, next: Next) -> Response {
+    if req.method() == axum::http::Method::POST
+        && !req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .is_some_and(|value| !value.as_bytes().is_empty())
+    {
+        return (StatusCode::UNAUTHORIZED, "missing Authorization header").into_response();
+    }
+
     let delay_ms = *SUBGRAPH_DELAY_MS.get_or_init(|| {
         std::env::var("SUBGRAPH_DELAY_MS")
             .ok()

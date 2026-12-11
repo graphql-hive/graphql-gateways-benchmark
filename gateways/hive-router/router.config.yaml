@@ -6,3 +6,8 @@ log:
 traffic_shaping:
   entity_reuse: true
   http_client_mode: per_worker
+headers:
+  all:
+    request:
+      - propagate:
+          named: Authorization

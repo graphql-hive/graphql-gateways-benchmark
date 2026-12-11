@@ -292,12 +292,14 @@ const params = {
     "Content-Type": "application/json",
   },
 };
+let requestId = 0;
 
 function buildQuery(tier, id) {
   return QUERIES[tier].replaceAll("__ID__", id);
 }
 
 function send(tier, id) {
+  params.headers.Authorization = `Bearer planning-${requestId++}`;
   const res = http.post(
     endpoint,
     JSON.stringify({ query: buildQuery(tier, id) }),

@@ -9,3 +9,8 @@ supergraph:
 traffic_shaping:
     all:
         deduplicate_query: true
+headers:
+    all:
+        request:
+            - propagate:
+                  named: authorization

@@ -25,7 +25,13 @@
 // The subgraphs are served by the mock server in `subgraphs/ecommerce.rs`.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { composeServices } from "@apollo/composition";
@@ -1277,11 +1283,23 @@ export const QUERIES = ${JSON.stringify(queries, null, 2)};
     const graphPath = join(OUT, "cosmo-graph.yaml");
     writeFileSync(graphPath, graph + "\n");
     try {
+      const cosmoConfigPath = join(OUT, "cosmo-config.json");
       execFileSync(
         "npx",
-        ["-y", `wgc@${WGC_VERSION}`, "router", "compose", "-i", graphPath, "-o", join(OUT, "cosmo-config.json")],
+        [
+          "-y",
+          `wgc@${WGC_VERSION}`,
+          "router",
+          "compose",
+          "-i",
+          graphPath,
+          "-o",
+          cosmoConfigPath,
+        ],
         { stdio: "inherit", cwd: OUT }
       );
+      const cosmoConfig = JSON.parse(readFileSync(cosmoConfigPath, "utf8"));
+      writeFileSync(cosmoConfigPath, JSON.stringify(cosmoConfig));
     } finally {
       rmSync(graphPath, { force: true });
     }
