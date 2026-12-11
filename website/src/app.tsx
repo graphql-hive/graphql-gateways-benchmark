@@ -307,18 +307,16 @@ export default function App() {
                     </p>
                     <p>
                       <GatewayNameLabel name="hive-router" /> reaches a maximum throughput of{" "}
-                      <strong>~3100–3170 RPS</strong>, demonstrating the highest
+                      <strong>~2400 RPS</strong>, demonstrating the highest
                       capacity under stress.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-gateway-router-runtime" /> follows at <strong>~2600 RPS</strong>, roughly{" "}
-                      <strong>1.8x</strong> the{" "}
-                      <GatewayNameLabel name="hive-gateway" /> on the JavaScript query planner, which tops out
-                      around <strong>~1450 RPS</strong>. <GatewayNameLabel name="cosmo" /> peaks around{" "}
-                      <strong>~2100 RPS</strong>.
+                      <GatewayNameLabel name="hive-gateway" /> follows closely at <strong>~2270 RPS</strong>, then{" "}
+                      <GatewayNameLabel name="hive-gateway-router-runtime" /> at <strong>~2040 RPS</strong> and <GatewayNameLabel name="cosmo" /> at{" "}
+                      <strong>~1750 RPS</strong>.
                     </p>
                     <p>
-                      <GatewayNameLabel name="apollo-router" /> saturates at a much lower rate (~400 RPS) under the
+                      <GatewayNameLabel name="apollo-router" /> saturates at a much lower rate (~590 RPS) under the
                       same conditions.
                     </p>
                   </>
@@ -329,9 +327,13 @@ export default function App() {
                       under a constant, low load of 50 virtual users.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-gateway" /> sustains <strong>~2000 RPS</strong>, while{" "}
-                      <GatewayNameLabel name="hive-router" />, <GatewayNameLabel name="cosmo" /> and <GatewayNameLabel name="hive-gateway-router-runtime" /> cluster tightly around{" "}
-                      <strong>~1740–1790 RPS</strong>.
+                      <GatewayNameLabel name="hive-gateway-router-runtime" /> sustains the highest throughput at{" "}
+                      <strong>~2750–2780 RPS</strong>, followed by <GatewayNameLabel name="hive-router" /> at{" "}
+                      <strong>~2300 RPS</strong>.
+                    </p>
+                    <p>
+                      <GatewayNameLabel name="hive-gateway" /> sits around <strong>~1840 RPS</strong>, while <GatewayNameLabel name="cosmo" />{" "}
+                      holds around <strong>~1770 RPS</strong>.
                     </p>
                     <p>
                       At this traffic level, the goal is stability rather than
@@ -340,7 +342,7 @@ export default function App() {
                       no hidden jitter or overhead.
                     </p>
                     <p>
-                      <GatewayNameLabel name="apollo-router" /> settles near <strong>~455 RPS</strong>, implying a
+                      <GatewayNameLabel name="apollo-router" /> settles near <strong>~465 RPS</strong>, implying a
                       higher baseline cost per request on the same hardware.
                     </p>
                   </>
@@ -379,17 +381,17 @@ export default function App() {
                     </p>
                     <p>
                       <GatewayNameLabel name="hive-router" /> maintains the lowest p95 latency across the test,
-                      peaking at <strong>~180 ms</strong> while handling the
+                      peaking at <strong>~220 ms</strong> while handling the
                       highest request volume.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-gateway-router-runtime" /> stays close behind at <strong>~195 ms</strong>,
-                      followed by <GatewayNameLabel name="cosmo" /> at <strong>~240 ms</strong> and <GatewayNameLabel name="hive-gateway" /> at{" "}
-                      <strong>~320 ms</strong>.
+                      <GatewayNameLabel name="hive-gateway" /> and <GatewayNameLabel name="hive-gateway-router-runtime" /> stay close behind at{" "}
+                      <strong>~225–240 ms</strong>, followed by <GatewayNameLabel name="cosmo" /> at{" "}
+                      <strong>~275 ms</strong>.
                     </p>
                     <p>
                       In contrast, <GatewayNameLabel name="apollo-router" /> shows latency climbing steeply with the
-                      load, reaching <strong>~1.2 s</strong> at peak.
+                      load, reaching <strong>~850 ms</strong> at peak.
                     </p>
                     <p>
                       For architects, a gateway that keeps latency low under
@@ -400,12 +402,14 @@ export default function App() {
                 ) : (
                   <>
                     <p>
-                      <GatewayNameLabel name="hive-gateway" />, <GatewayNameLabel name="cosmo" />, <GatewayNameLabel name="hive-router" /> and <GatewayNameLabel name="hive-gateway-router-runtime" /> all settle at a steady-state p95
-                      of <strong>~47–54 ms</strong> with flat profiles.
+                      <GatewayNameLabel name="hive-gateway-router-runtime" /> maintains the lowest steady-state p95 at{" "}
+                      <strong>~41 ms</strong>, followed by <GatewayNameLabel name="hive-router" /> at{" "}
+                      <strong>~46 ms</strong>. <GatewayNameLabel name="hive-gateway" /> and <GatewayNameLabel name="cosmo" /> settle at{" "}
+                      <strong>~52–53 ms</strong>. All show flat profiles.
                     </p>
                     <p>
                       <GatewayNameLabel name="apollo-router" /> settles at a noticeably higher p95 baseline of{" "}
-                      <strong>~145 ms</strong>. While stable, the higher floor
+                      <strong>~142 ms</strong>. While stable, the higher floor
                       implies a greater cost per request during calm traffic.
                     </p>
                     <p>
@@ -447,14 +451,13 @@ export default function App() {
                     </p>
                     <p>
                       <GatewayNameLabel name="hive-router" /> is the standout, staying around{" "}
-                      <strong>~40%</strong> CPU while delivering the highest
-                      throughput. <GatewayNameLabel name="cosmo" /> follows at <strong>~85–95%</strong>.
+                      <strong>~40–46%</strong> CPU while delivering the highest
+                      throughput. <GatewayNameLabel name="cosmo" /> follows at <strong>~90–100%</strong>.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-gateway-router-runtime" /> and <GatewayNameLabel name="hive-gateway" /> use <strong>~145–165%</strong>, with the
-                      Rust query planner delivering far more requests for the
-                      same CPU. <GatewayNameLabel name="apollo-router" /> climbs to <strong>~235%</strong> as it
-                      approaches ~400 RPS.
+                      <GatewayNameLabel name="hive-gateway" /> and <GatewayNameLabel name="hive-gateway-router-runtime" /> use <strong>~140–155%</strong>, while{" "}
+                      <GatewayNameLabel name="apollo-router" /> climbs to <strong>~250%</strong> as it approaches
+                      ~590 RPS.
                     </p>
                     <p>
                       For organizations focused on optimizing cloud spend, a
@@ -469,12 +472,13 @@ export default function App() {
                     </p>
                     <p>
                       <GatewayNameLabel name="hive-router" /> holds a flat profile around{" "}
-                      <strong>~50–60%</strong> CPU, and <GatewayNameLabel name="cosmo" /> around{" "}
-                      <strong>~95–105%</strong>, both at ~1.77k RPS.
+                      <strong>~48–52%</strong> CPU at ~2.3k RPS, and <GatewayNameLabel name="cosmo" /> around{" "}
+                      <strong>~95–100%</strong> at ~1.77k RPS.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-gateway" /> and <GatewayNameLabel name="hive-gateway-router-runtime" /> sit around <strong>~140–170%</strong>, while{" "}
-                      <GatewayNameLabel name="apollo-router" /> uses <strong>~185–190%</strong> CPU at ~455 RPS.
+                      <GatewayNameLabel name="hive-gateway-router-runtime" /> uses <strong>~125–150%</strong> while delivering the
+                      highest RPS, <GatewayNameLabel name="hive-gateway" /> sits around <strong>~145–165%</strong>,
+                      and <GatewayNameLabel name="apollo-router" /> uses <strong>~185–190%</strong> CPU at ~465 RPS.
                     </p>
                     <p>
                       At this traffic level, the signal to watch is{" "}
@@ -513,30 +517,30 @@ export default function App() {
                       gateway's underlying language and runtime.
                     </p>
                     <p>
-                      At just <strong>~58 MB</strong> of peak memory usage,{" "}
+                      At just <strong>~57 MB</strong> of peak memory usage,{" "}
                       <GatewayNameLabel name="hive-router" /> is decisively the most memory-efficient gateway.
                       <GatewayNameLabel name="cosmo" /> is also lean at <strong>~100 MB</strong>.
                     </p>
                     <p>
-                      <GatewayNameLabel name="apollo-router" /> grows to <strong>~715 MB</strong>, while <GatewayNameLabel name="hive-gateway-router-runtime" /> and{" "}
-                      <GatewayNameLabel name="hive-gateway" /> reach <strong>~1.7 GB</strong> across their Node.js
-                      worker processes.
+                      <GatewayNameLabel name="apollo-router" /> grows to <strong>~760 MB</strong>, while <GatewayNameLabel name="hive-gateway-router-runtime" /> and{" "}
+                      <GatewayNameLabel name="hive-gateway" /> reach <strong>~1.6–1.9 GB</strong> across their
+                      Node.js worker processes.
                     </p>
                   </>
                 ) : (
                   <>
                     <p>
                       <GatewayNameLabel name="hive-router" /> maintains the smallest steady-state footprint
-                      (<strong>~41 MB</strong>) with an almost ruler-flat line,
+                      (<strong>~42 MB</strong>) with an almost ruler-flat line,
                       indicating tight allocation control and no drift/leak
                       behavior.
                     </p>
                     <p>
                       <GatewayNameLabel name="cosmo" /> stabilizes around <strong>~80 MB</strong>, and{" "}
-                      <GatewayNameLabel name="apollo-router" /> around <strong>~150–165 MB</strong>.
+                      <GatewayNameLabel name="apollo-router" /> around <strong>~145–160 MB</strong>.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-gateway-router-runtime" /> and <GatewayNameLabel name="hive-gateway" /> hold <strong>~1.1–1.4 GB</strong> across
+                      <GatewayNameLabel name="hive-gateway-router-runtime" /> and <GatewayNameLabel name="hive-gateway" /> hold <strong>~1.1–1.5 GB</strong> across
                       their Node.js worker processes, reflecting a heavier
                       runtime cost.
                     </p>
