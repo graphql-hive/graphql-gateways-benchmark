@@ -32,6 +32,10 @@ test-all:
 	@for run_script in ./gateways/*/run.sh; do \
 		if [ -x "$$run_script" ]; then \
 			gateway=$$(basename $$(dirname "$$run_script")); \
+			if [ "$(mode)" = "planning-large" ] && [ "$$gateway" = "hotchocolate" ]; then \
+				echo "Skipping $$gateway: planning-large is not supported"; \
+				continue; \
+			fi; \
 			echo "Testing $$gateway"; \
 			make test gateway=$$gateway mode=$(mode) || exit 1; \
 			echo "\n"; \

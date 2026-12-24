@@ -150,3 +150,6 @@ downloader() {
 }
 
 download_binary "$@" || exit 1
+
+# Shown in the reports.
+echo "$DOWNLOAD_VERSION" > version.txt

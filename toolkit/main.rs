@@ -89,6 +89,8 @@ fn main() {
 
     if &args[1] == "report" {
         report(&args[2]);
+    } else if &args[1] == "aggregate" {
+        aggregate(&args[2]);
     } else if &args[1] == "summary" {
         summary();
     } else if &args[1] == "data" {
@@ -101,12 +103,170 @@ fn main() {
             PlanningScenario::from_arg(args.get(3)),
         );
     } else {
-        eprintln!("Usage: cargo run -p toolkit report <gateway-dir>");
+        eprintln!("Usage: cargo run -p toolkit report <run-dir>");
+        eprintln!("Usage: cargo run -p toolkit aggregate <gateway-dir>");
         eprintln!("Usage: cargo run -p toolkit summary");
         eprintln!("Usage: cargo run -p toolkit data");
         eprintln!("Usage: cargo run -p toolkit planning-report <gateway-dir> [default|large]");
         eprintln!("Usage: cargo run -p toolkit planning-summary [dir] [default|large]");
     }
+}
+
+/// Files of the median run that are copied to the gateway directory.
+const RUN_FILES: [&str; 7] = [
+    "data.csv",
+    "resources.csv",
+    "k6_summary.json",
+    "k6_summary.txt",
+    "stats.json",
+    "error_responses.jsonl",
+    "timestamps.txt",
+];
+
+/// One measured run, as listed in runs.json.
+#[derive(Serialize, Deserialize, Clone)]
+struct RunSummary {
+    run: u32,
+    rps: f64,
+    p95: f64,
+    p99_9: f64,
+    cpu_max: f64,
+    mem_max: i64,
+    success_rate: f64,
+}
+
+/// All measured runs of one gateway (runs.json).
+#[derive(Serialize, Deserialize)]
+struct RunsReport {
+    measured_runs: usize,
+    median_run: u32,
+    median_rps: f64,
+    best_rps: f64,
+    worst_rps: f64,
+    /// Sample standard deviation of the per-run RPS, as a percentage of the median RPS.
+    cv_pct: f64,
+    /// Content of version.txt (written by install.sh), if present.
+    version: Option<String>,
+    runs: Vec<RunSummary>,
+}
+
+/// The benchmarked version, written to version.txt by the gateway's install.sh.
+fn read_version(gateway_dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(gateway_dir.join("version.txt"))
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Reads runs/<n>/stats.json, picks the median run by RPS and copies its files
+/// to the gateway directory, so everything that reads data.csv, k6_summary.*
+/// or stats.json from there sees one real run. Writes the spread across all
+/// runs to runs.json.
+fn aggregate(gateway_dir: &str) {
+    let gateway_dir = std::path::Path::new(gateway_dir);
+    let runs_dir = gateway_dir.join("runs");
+    let mut runs: Vec<RunSummary> = Vec::new();
+
+    for entry in std::fs::read_dir(&runs_dir)
+        .unwrap_or_else(|_| panic!("Unable to read {}", runs_dir.display()))
+        .flatten()
+    {
+        let Ok(run) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stats) = std::fs::read_to_string(entry.path().join("stats.json")) else {
+            eprintln!("WARN: run {} has no stats.json, skipping it", run);
+            continue;
+        };
+        let stats: Stats = sonic_rs::from_str(&stats).unwrap();
+        runs.push(RunSummary {
+            run,
+            rps: stats.rps,
+            p95: stats.p95,
+            p99_9: stats.p99_9,
+            cpu_max: stats.cpu_max,
+            mem_max: stats.mem_max,
+            success_rate: stats.success_rate,
+        });
+    }
+    if runs.is_empty() {
+        eprintln!("No measured runs found in {}", runs_dir.display());
+        std::process::exit(1);
+    }
+    runs.sort_by_key(|r| r.run);
+
+    // With an even number of runs there is no middle one; take the upper of the
+    // two so the reported numbers still come from a run that happened.
+    let mut by_rps: Vec<&RunSummary> = runs.iter().collect();
+    by_rps.sort_by(|a, b| a.rps.total_cmp(&b.rps));
+    let median = by_rps[by_rps.len() / 2].clone();
+    let worst_rps = by_rps[0].rps;
+    let best_rps = by_rps[by_rps.len() - 1].rps;
+
+    let cv_pct = if runs.len() > 1 && median.rps > 0.0 {
+        let n = runs.len() as f64;
+        let mean = runs.iter().map(|r| r.rps).sum::<f64>() / n;
+        let variance = runs.iter().map(|r| (r.rps - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        variance.sqrt() / median.rps * 100.0
+    } else {
+        0.0
+    };
+
+    let version = read_version(gateway_dir);
+
+    for file in RUN_FILES {
+        let from = runs_dir.join(median.run.to_string()).join(file);
+        let to = gateway_dir.join(file);
+        if from.exists() {
+            std::fs::copy(&from, &to).unwrap_or_else(|_| {
+                panic!("Unable to copy {} to {}", from.display(), to.display())
+            });
+        } else {
+            // Never leave a file of an earlier test next to this run's files.
+            let _ = std::fs::remove_file(&to);
+        }
+    }
+
+    println!("| Run | RPS | P95 (ms) | P99.9 (ms) | Gateway CPU (max %) | Gateway MEM (max MB) | Success Rate (%) |");
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    for r in &runs {
+        println!(
+            "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {:.2} |",
+            r.run,
+            r.rps,
+            r.p95,
+            r.p99_9,
+            r.cpu_max,
+            r.mem_max,
+            r.success_rate * 100.0
+        );
+    }
+    println!();
+    println!(
+        "Median run: {} ({:.2} RPS). Best {:.2}, worst {:.2}, CV {:.1}%. Version: {}",
+        median.run,
+        median.rps,
+        best_rps,
+        worst_rps,
+        cv_pct,
+        version.as_deref().unwrap_or("unknown")
+    );
+
+    let report = RunsReport {
+        measured_runs: runs.len(),
+        median_run: median.run,
+        median_rps: median.rps,
+        best_rps,
+        worst_rps,
+        cv_pct,
+        version,
+        runs,
+    };
+    std::fs::write(
+        gateway_dir.join("runs.json"),
+        sonic_rs::to_string_pretty(&report).unwrap(),
+    )
+    .expect("Unable to write runs.json");
 }
 
 fn data() {
@@ -153,7 +313,7 @@ fn data() {
 fn summary() {
     // collect gateways/*/stats.json
     let gateways = std::fs::read_dir("gateways").unwrap();
-    let mut reports: Vec<(String, Stats)> = Vec::new();
+    let mut reports: Vec<(String, Stats, Option<RunsReport>)> = Vec::new();
     for gateway in gateways {
         if let Ok(gateway) = gateway {
             if !gateway.metadata().unwrap().is_dir() {
@@ -165,40 +325,40 @@ fn summary() {
                 continue;
             };
             let stats: Stats = sonic_rs::from_str(&stats).unwrap();
-            reports.push((gateway.file_name().to_string_lossy().into_owned(), stats));
+            let runs: Option<RunsReport> =
+                std::fs::read_to_string(gateway.path().join("runs.json"))
+                    .ok()
+                    .and_then(|raw| sonic_rs::from_str(&raw).ok());
+            reports.push((
+                gateway.file_name().to_string_lossy().into_owned(),
+                stats,
+                runs,
+            ));
         }
     }
 
     reports.sort_by(|a, b| a.1.rps.partial_cmp(&b.1.rps).unwrap());
     reports.reverse();
 
-    println!(
-        "| {:<10} | {:<7} | {:<10} | {:<10} | {:<7} | {:<11} | {:<12} | {} |",
-        "Gateway",
-        "RPS",
-        "P99.9 (ms)",
-        "P95 (ms)",
-        "Count",
-        "CPU (max %)",
-        "MEM (max MB)",
-        "Success Rate (%)"
-    );
-    println!(
-        "| {} | {} | {} | {} | {} | {} | {} | {} |",
-        "----------",
-        "-------",
-        "----------",
-        "----------",
-        "-------",
-        "-----------",
-        "------------",
-        "----------------"
-    );
-    for (name, stats) in reports {
+    println!("| Gateway | Version | RPS | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (name, stats, runs) in reports {
+        let version = runs
+            .as_ref()
+            .and_then(|r| r.version.as_deref())
+            .unwrap_or("-");
+        let measured_runs = runs.as_ref().map_or(1, |r| r.measured_runs);
+        let cv = match &runs {
+            Some(r) if r.measured_runs > 1 => format!("{:.1}", r.cv_pct),
+            _ => "-".to_string(),
+        };
         println!(
-            "| {:<10} | {:<7.2} | {:<10.2} | {:<10.2} | {:<7} | {:<11.2} | {:<12} | {:<16.2} |",
+            "| {} | {} | {:.2} | {} | {} | {:.2} | {:.2} | {} | {:.2} | {} | {:.2} |",
             name,
+            version,
             stats.rps,
+            measured_runs,
+            cv,
             stats.p99_9,
             stats.p95,
             stats.count,
@@ -407,7 +567,8 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    print_planning_tables(vec![(name, stats)], scenario);
+    let version = read_version(std::path::Path::new(pwd));
+    print_planning_tables(vec![(name, version, stats)], scenario);
 }
 
 /// Collects `<dir>/*/planning_stats.json` (or `planning_large_stats.json`) and
@@ -416,7 +577,7 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
 /// the directory names.
 fn planning_summary(dir: &str, scenario: PlanningScenario) {
     let prefix = env::var("SCENARIO_ARTIFACTS_PREFIX").unwrap_or_default();
-    let mut reports: Vec<(String, PlanningStats)> = Vec::new();
+    let mut reports: Vec<(String, Option<String>, PlanningStats)> = Vec::new();
 
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         if !entry.metadata().unwrap().is_dir() {
@@ -430,43 +591,48 @@ fn planning_summary(dir: &str, scenario: PlanningScenario) {
         let stats: PlanningStats = sonic_rs::from_str(&raw).unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
         let name = name.strip_prefix(&prefix).unwrap_or(&name).to_string();
-        reports.push((name, stats));
+        reports.push((name, read_version(&entry.path()), stats));
     }
 
     print_planning_tables(reports, scenario);
 }
 
-fn print_planning_tables(reports: Vec<(String, PlanningStats)>, scenario: PlanningScenario) {
-    let Some((_, first)) = reports.first() else {
+fn print_planning_tables(
+    reports: Vec<(String, Option<String>, PlanningStats)>,
+    scenario: PlanningScenario,
+) {
+    let Some((_, _, first)) = reports.first() else {
         eprintln!("No {} found", scenario.stats_file());
         return;
     };
     let tiers: Vec<String> = first.tiers.iter().map(|t| t.tier.clone()).collect();
 
     for tier in tiers {
-        let mut rows: Vec<(&str, &PlanningTierStats, f64)> = reports
+        let mut rows: Vec<(&str, &str, &PlanningTierStats, f64)> = reports
             .iter()
-            .filter_map(|(name, stats)| {
+            .filter_map(|(name, version, stats)| {
+                let version = version.as_deref().unwrap_or("-");
                 stats
                     .tiers
                     .iter()
                     .find(|t| t.tier == tier)
-                    .map(|t| (name.as_str(), t, stats.success_rate))
+                    .map(|t| (name.as_str(), version, t, stats.success_rate))
             })
             .collect();
-        rows.sort_by(|a, b| a.1.overhead.p50.total_cmp(&b.1.overhead.p50));
+        rows.sort_by(|a, b| a.2.overhead.p50.total_cmp(&b.2.overhead.p50));
 
         println!("### {}: `{}` query", scenario.title(), tier);
         println!();
         println!("Planning overhead (cold - warm), in ms:");
         println!();
-        println!("| Gateway | p50 | p75 | p90 | p95 | p99 | p99.9 | max | Cold p50 | Cold p99 | Warm p50 | Warm p99 | Success Rate (%) |");
-        println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-        for (name, t, success_rate) in rows {
+        println!("| Gateway | Version | p50 | p75 | p90 | p95 | p99 | p99.9 | max | Cold p50 | Cold p99 | Warm p50 | Warm p99 | Success Rate (%) |");
+        println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+        for (name, version, t, success_rate) in rows {
             let o = &t.overhead;
             println!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.2} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.2} |",
                 name,
+                version,
                 ms(o.p50),
                 ms(o.p75),
                 ms(o.p90),
@@ -485,7 +651,7 @@ fn print_planning_tables(reports: Vec<(String, PlanningStats)>, scenario: Planni
 
         let mut plans: Vec<(&str, PlanShape, f64)> = reports
             .iter()
-            .filter_map(|(name, stats)| {
+            .filter_map(|(name, _, stats)| {
                 let t = stats.tiers.iter().find(|t| t.tier == tier)?;
                 Some((name.as_str(), t.plan?, t.overhead.p50))
             })

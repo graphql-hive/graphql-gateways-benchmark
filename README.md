@@ -35,15 +35,15 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 ### Benchmark Process
 
 1.  **Service Setup**: The `test.sh` script builds and starts the subgraphs, then starts the gateway using `setsid` for process group management and optionally pins each role to specific CPU cores using `taskset`. Both services are stopped when the test ends.
-2.  **Warmup Phase**: A brief warmup period with constant load to stabilize the gateway before measurement begins
+2.  **Warmup Phase**: One brief warmup with constant load to stabilize the gateway. Its numbers are discarded
 3.  **Monitoring**: The `monitor.sh` script continuously tracks:
      - CPU and memory usage of the gateway, subgraph server, and k6 load generator in `gateways/<gateway>/resources.csv`
      - CPU allocation by physical core on Linux, keeping load generation, subgraphs, and gateway separate when at least three cores are available
      - k6 performance metrics (VUs, RPS, P95 latency, success rate) via k6's REST API
      - k6 metrics and gateway CPU/RSS remain in `data.csv`; per-process-group resource samples are in `resources.csv`
      - peak gateway, subgraph, and k6 CPU usage printed after each test run, plus peak gateway RSS
-4.  **Load Testing**: The `k6` tool executes the selected test mode while monitoring continues, saving detailed results to the relevant summary file
-5.  **Data Processing**: The `toolkit` utility processes the raw monitoring data (`data.csv`) and k6 results (`k6_summary.json`) to generate a unified `stats.json` with key metrics
+4.  **Load Testing**: The `k6` tool executes the selected test mode while monitoring continues. `constant` and `stress` are measured `BENCH_RUNS` times (see [Repeated runs](#repeated-runs))
+5.  **Data Processing**: The `toolkit` utility processes the raw monitoring data (`data.csv`) and k6 results (`k6_summary.json`) of every run into a `stats.json` with key metrics, and picks the median run
 6.  **Report Generation**: The `toolkit` provides summary views aggregating results across all tested gateways into comparative tables
 
 ## Project Structure
@@ -58,12 +58,16 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 - `monitor.sh`: Script to monitor CPU and memory usage of a process.
 - `test.sh`: Script to run the benchmark for a single gateway.
 - `Makefile`: Provides convenience commands to run the benchmarks.
+- `TUNING.md`: Which settings a gateway may change from its defaults, and which ones do.
 
 ## Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install)
 - [k6](https://k6.io/docs/getting-started/installation/)
-- A running instance of the subgraphs.
+- Node.js (the version in `.node-version`)
+- For `hotchocolate`: the [.NET SDK](https://dotnet.microsoft.com/download) 10. Its `install.sh` installs one into `gateways/hotchocolate/.dotnet` if it is missing
+
+`test.sh` starts and stops the subgraphs itself.
 
 ## System Requirements
 
@@ -91,7 +95,7 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
         ```bash
         make test gateway=<gateway_name> mode=<constant|stress|planning|planning-large>
         ```
-        Replace `<gateway_name>` with one of: `apollo-gateway`, `apollo-router`, `apollo-router-v3`, `apollo-router-v3-incremental`, `cosmo`, `grafbase`, `hive-gateway`, `hive-gateway-router-runtime`, or `hive-router`.
+        Replace `<gateway_name>` with one of: `apollo-gateway`, `apollo-router`, `apollo-router-v3`, `apollo-router-v3-incremental`, `cosmo`, `hive-gateway`, `hive-gateway-router-runtime`, `hive-router`, or `hotchocolate` (not in `planning-large`).
 
         Examples:
         ```bash
@@ -122,6 +126,12 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
       within a four-logical-CPU budget; the gateway is further restricted to
       one logical CPU so the subgraphs and load generator have more headroom.
 
+      Set `MEASURE_SECONDS` and `WARMUP_SECONDS` to change how long a run takes, and
+      `BENCH_RUNS` to repeat it:
+      ```bash
+      BENCH_RUNS=5 make test gateway=hive-router mode=constant
+      ```
+
 3.  **View Summary Manually**:
     If you have already run the tests and just want to see the summary table again:
     ```bash
@@ -133,12 +143,9 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
     The summary output will look something like this:
 
     ```
-    | Gateway    | RPS     | P99 (ms)   | P95 (ms)   | Count   | CPU (max %) | MEM (max MB) | Success Rate (%) |
-    | ---------- | ------- | ---------- | ---------- | ------- | ----------- | ------------ | ---------------- |
-    | hive-router       | 1826.91 | 78.56      | 48.34      | 109861  | 166.00      | 53           | 100.00           |
-    | cosmo      | 570.79  | 348.17     | 128.25     | 34327   | 263.00      | 119          | 100.00           |
-    | grafbase   | 451.24  | 400.35     | 139.79     | 27148   | 136.00      | 94           | 100.00           |
-    | apollo-router     | 317.45  | 495.61     | 201.34     | 19098   | 273.00      | 193          | 100.00           |
+    | Gateway | Version | RPS | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | <gateway> | <version> | 1826.91 | 5 | 1.2 | 78.56 | 48.34 | 109861 | 166.00 | 53 | 100.00 |
     ```
 
      ---
@@ -154,6 +161,17 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
 - **Planning Mode** (`mode=planning`): Measures query planning cost. See [Query Planning Benchmark](#query-planning-benchmark).
 
 - **Planning Large Mode** (`mode=planning-large`): The planning benchmark against a generated ecommerce supergraph with ~80 subgraphs. See [Large supergraph](#large-supergraph).
+
+## Repeated runs
+
+One run says little about how much the numbers move by themselves. With `BENCH_RUNS=<n>`, `constant` and `stress` do one warmup and then `n` measured runs against the same gateway process. The default is `1`; CI uses 3 for pull requests and 5 otherwise.
+
+The run with the median RPS is the result. For an even `n` it is the faster of the two middle runs, so every reported number comes from a run that happened. In `gateways/<gateway>/`:
+
+- `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt`, `stats.json` and `timestamps.txt` (start and end, in Unix seconds).
+- The same files next to `runs/` are copies from the median run.
+- `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation of the RPS across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
+- `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
 
 ## Query Planning Benchmark
 

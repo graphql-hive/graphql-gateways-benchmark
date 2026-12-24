@@ -50,5 +50,7 @@ curl --fail --location --progress-bar --output "$exe" "$gateway_uri" ||
 chmod +x "$exe" ||
     error 'Failed to set permissions on grafbase gateway executable'
 
+# Shown in the reports.
+echo "$VERSION" > version.txt
 
 echo "success"

@@ -54,6 +54,34 @@ function notEmpty<TValue>(value: TValue | null | undefined): value is TValue {
   return value !== null && value !== undefined;
 }
 
+// Written by `toolkit aggregate`.
+type RunsReport = {
+  measured_runs: number;
+  median_run: number;
+  best_rps: number;
+  worst_rps: number;
+  cv_pct: number;
+  version: string | null;
+  runs: Array<{
+    run: number;
+    rps: number;
+    p95: number;
+    p99_9: number;
+    success_rate: number;
+  }>;
+};
+
+// Written by `toolkit report`.
+type RunStats = {
+  mem_max: number; // MB
+};
+
+function readOptionalJson<T>(filePath: string): T | null {
+  return existsSync(filePath)
+    ? (JSON.parse(readFileSync(filePath, "utf8")) as T)
+    : null;
+}
+
 function formatSummary(title: string, content: string) {
   return `<details>
   <summary>${title}</summary>
@@ -143,6 +171,8 @@ async function generateReport(artifactsRootPath: string) {
         /* containersImageUrl, */
         vus: jsonSummary.vus,
         duration: jsonSummary.duration,
+        runs: readOptionalJson<RunsReport>(join(fullPath, "./runs.json")),
+        stats: readOptionalJson<RunStats>(join(fullPath, "./stats.json")),
       };
     })
   );
@@ -204,6 +234,10 @@ async function generateReport(artifactsRootPath: string) {
     NEWLINE,
     `This scenario was running ${validReportsData[0].vus} VUs over ${validReportsData[0].duration}`,
     NEWLINE,
+    `Each gateway got one warmup, which is discarded, and ${Math.max(
+      ...validReportsData.map((v) => v.runs?.measured_runs ?? 1)
+    )} measured run(s). All numbers come from the run with the median RPS. CV is the standard deviation of the RPS across the runs, relative to the median: when two gateways differ by less than that, treat them as equal.`,
+    NEWLINE,
     "### Comparison",
     NEWLINE,
     reportChartUrl
@@ -249,24 +283,45 @@ async function generateReport(artifactsRootPath: string) {
           );
         }
 
+        const otherFailedRuns = (v.runs?.runs ?? []).filter(
+          (r) => r.run !== v.runs!.median_run && r.success_rate < 1
+        );
+        if (otherFailedRuns.length > 0) {
+          notes.push(
+            `failures in run ${otherFailedRuns.map((r) => r.run).join(", ")}`
+          );
+        }
+
+        const spread = v.runs && v.runs.measured_runs > 1 ? v.runs : null;
+
         return {
           gw: v.name,
+          version: v.runs?.version ?? "-",
           rps: Math.round(v.rps),
+          range: spread
+            ? `${Math.round(spread.worst_rps)} - ${Math.round(spread.best_rps)}`
+            : "-",
+          cv: spread ? `${spread.cv_pct.toFixed(1)}%` : "-",
           requests: `${v.jsonSummary.metrics.http_reqs.values.count} total, ${v.jsonSummary.metrics.http_req_failed.values.passes} failed`,
           duration: `avg: ${Math.round(
             v.jsonSummary.metrics.http_req_duration.values.avg
           )}ms, p95: ${Math.round(
             v.jsonSummary.metrics.http_req_duration.values["p(95)"]
           )}ms`,
+          memory: v.stats ? `${v.stats.mem_max} MB` : "-",
           notes: notes.length === 0 ? "✅" : "❌ " + notes.join(", "),
         };
       }),
       {
         columns: [
           { name: "Gateway" },
+          { name: "Version" },
           { name: "RPS ⬇️", align: "center" },
+          { name: "Worst - best RPS", align: "center" },
+          { name: "CV", align: "center" },
           { name: "Requests", align: "center" },
           { name: "Duration", align: "center" },
+          { name: "Peak memory", align: "center" },
           { name: "Notes", align: "left" },
         ],
       }
@@ -277,7 +332,32 @@ async function generateReport(artifactsRootPath: string) {
         formatSummary(
           `Summary for: ${info.name}`,
           [
-            "**K6 Output**",
+            ...(info.runs
+              ? [
+                  `**Measured runs** (median: run ${info.runs.median_run})`,
+                  NEWLINE,
+                  tablemark(
+                    info.runs.runs.map((r) => ({
+                      run: r.run,
+                      rps: Math.round(r.rps),
+                      p95: `${Math.round(r.p95)}ms`,
+                      p999: `${Math.round(r.p99_9)}ms`,
+                      success: `${(r.success_rate * 100).toFixed(2)}%`,
+                    })),
+                    {
+                      columns: [
+                        { name: "Run" },
+                        { name: "RPS", align: "center" },
+                        { name: "p95", align: "center" },
+                        { name: "p99.9", align: "center" },
+                        { name: "Success rate", align: "center" },
+                      ],
+                    }
+                  ),
+                  NEWLINE,
+                ]
+              : []),
+            "**K6 Output** (median run)",
             NEWLINE,
             NEWLINE,
             "```",
