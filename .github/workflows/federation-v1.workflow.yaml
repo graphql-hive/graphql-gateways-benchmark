@@ -31,7 +31,7 @@ jobs:
           - hive-gateway-router-runtime
           - hive-router
           - cosmo
-          - grafbase
+          - hotchocolate
     uses: ./.github/workflows/benchmark.template.yaml
     with:
       gateway: ${{ matrix.directory }}
@@ -67,7 +67,7 @@ jobs:
   #         - hive-gateway-router-runtime
   #         - hive-router
   #         - cosmo
-  #         - grafbase
+  #         - hotchocolate
   #   uses: ./.github/workflows/benchmark.template.yaml
   #   with:
   #     gateway: ${{ matrix.directory }}
@@ -100,7 +100,7 @@ jobs:
   #         - hive-gateway-router-runtime
   #         - hive-router
   #         - cosmo
-  #         - grafbase
+  #         - hotchocolate
   #   uses: ./.github/workflows/benchmark.template.yaml
   #   with:
   #     gateway: ${{ matrix.directory }}
@@ -137,7 +137,7 @@ jobs:
           - hive-gateway-router-runtime
           - hive-router
           - cosmo
-          - grafbase
+          - hotchocolate
     uses: ./.github/workflows/benchmark.template.yaml
     with:
       gateway: ${{ matrix.directory }}
@@ -175,7 +175,7 @@ jobs:
           - hive-gateway-router-runtime
           - hive-router
           - cosmo
-          - grafbase
+          - hotchocolate
     uses: ./.github/workflows/benchmark.template.yaml
     with:
       gateway: ${{ matrix.directory }}
@@ -205,6 +205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # No hotchocolate: test.sh explains why.
         directory:
           - apollo-gateway
           - apollo-router
@@ -214,7 +215,6 @@ jobs:
           - hive-gateway-router-runtime
           - hive-router
           - cosmo
-          - grafbase
     uses: ./.github/workflows/benchmark.template.yaml
     with:
       gateway: ${{ matrix.directory }}

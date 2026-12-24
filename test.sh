@@ -51,6 +51,12 @@ GATEWAY_DIR="$SCRIPT_DIR/gateways/$GATEWAY_NAME"
 # pick the supergraph up from these variables in their run.sh.
 PLANNING_SCENARIO="default"
 if [[ "$LOAD_MODE" == "planning-large" ]]; then
+  # Fusion runs from its own archive, composed from the subgraph schemas, and
+  # there is none for the large graph yet.
+  if [[ "$GATEWAY_NAME" == "hotchocolate" ]]; then
+    echo "Error: planning-large is not supported for hotchocolate." >&2
+    exit 1
+  fi
   LOAD_MODE="planning"
   PLANNING_SCENARIO="large"
   export SUPERGRAPH_PATH="$SCRIPT_DIR/large-graph/supergraph.graphql"

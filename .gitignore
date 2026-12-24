@@ -21,3 +21,8 @@ timestamps.txt
 runs.json
 gateways/*/runs/
 gateways/*/version.txt
+gateways/hotchocolate/bin
+gateways/hotchocolate/obj
+gateways/hotchocolate/out
+gateways/hotchocolate/.dotnet
+gateways/hotchocolate/gateway.far

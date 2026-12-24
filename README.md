@@ -65,6 +65,7 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 - [Rust](https://www.rust-lang.org/tools/install)
 - [k6](https://k6.io/docs/getting-started/installation/)
 - Node.js (the version in `.node-version`)
+- For `hotchocolate`: the [.NET SDK](https://dotnet.microsoft.com/download) 10. Its `install.sh` installs one into `gateways/hotchocolate/.dotnet` if it is missing
 
 `test.sh` starts and stops the subgraphs itself.
 
@@ -94,7 +95,7 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
         ```bash
         make test gateway=<gateway_name> mode=<constant|stress|planning|planning-large>
         ```
-        Replace `<gateway_name>` with one of: `apollo-gateway`, `apollo-router`, `apollo-router-v3`, `apollo-router-v3-incremental`, `cosmo`, `grafbase`, `hive-gateway`, `hive-gateway-router-runtime`, or `hive-router`.
+        Replace `<gateway_name>` with one of: `apollo-gateway`, `apollo-router`, `apollo-router-v3`, `apollo-router-v3-incremental`, `cosmo`, `hive-gateway`, `hive-gateway-router-runtime`, `hive-router`, or `hotchocolate` (not in `planning-large`).
 
         Examples:
         ```bash

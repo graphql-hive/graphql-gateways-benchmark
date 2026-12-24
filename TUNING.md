@@ -23,13 +23,14 @@ Anyone can propose a setting for any gateway, vendors included. The same rules a
 | | `APOLLO_TELEMETRY_DISABLED=true` | Rule 4 |
 | `apollo-router-v3-incremental` | `supergraph.query_planning.incremental_planner.enabled: true` | The variant exists to measure this planner |
 | `cosmo` | Access logs, tracing and metrics off, `LOG_LEVEL=fatal` | Rule 4 |
-| `grafbase` | `--log fatal` | Rule 4 |
 | `hive-gateway`, `hive-gateway-router-runtime` | `NODE_ENV=production`, `LOG_LEVEL=warn` | Production mode, rule 4 |
 | | `inboundInflightRequestDeduplication: true` | Off by default. Its key includes all headers, so it can't merge different requests (rule 3) |
 | `hive-gateway-router-runtime` | `entityReuse: true` | Off by default. Within one request, copies entity fields that an earlier fetch already returned instead of asking a subgraph again |
 | `hive-router` | `log.level: error` | Rule 4 |
 | | `traffic_shaping.entity_reuse: true` | Off by default. Same as `entityReuse` above |
 | | `traffic_shaping.http_client_mode: per_worker` | Default is `shared`. One subgraph HTTP client per worker thread |
+| `hotchocolate` | `ASPNETCORE_ENVIRONMENT=Production`, log level `Warning` | Production mode, rule 4 |
+| | `ModifyCostOptions(options => options.SkipAnalyzer = true)` | Cost limits are on by default and reject the benchmark query (`HC0047`). No other gateway here enforces cost limits |
 
 `entity_reuse` lowers the number of subgraph calls per request, so it also lowers the load on the subgraphs. Keep that in mind when comparing gateways that have it with gateways that don't.
 
