@@ -35,6 +35,6 @@ Anyone can propose a setting for any gateway, vendors included. The same rules a
 
 ## Versions
 
-- Gateways run their latest stable release, pinned in `install.sh` or `package.json`.
+- Gateways run a stable release, pinned in `install.sh` or `package.json`.
 - `apollo-router-v3` and `apollo-router-v3-incremental` are an exception: they are built from a commit of Apollo's development branch, `dev-v3.x`, and are shown as such (`dev-v3.x@<commit>`). They are not a released product, so don't use them to rank Apollo Router.
 - Every `install.sh` writes the version to `version.txt`, and the reports show it.

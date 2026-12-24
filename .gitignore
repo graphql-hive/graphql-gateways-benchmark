@@ -17,6 +17,7 @@ k6_planning_large_summary.txt
 planning_large_stats.json
 resources.csv
 error_responses.jsonl
+timestamps.txt
 runs.json
 gateways/*/runs/
 gateways/*/version.txt

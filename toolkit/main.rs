@@ -113,13 +113,14 @@ fn main() {
 }
 
 /// Files of the median run that are copied to the gateway directory.
-const RUN_FILES: [&str; 6] = [
+const RUN_FILES: [&str; 7] = [
     "data.csv",
     "resources.csv",
     "k6_summary.json",
     "k6_summary.txt",
     "stats.json",
     "error_responses.jsonl",
+    "timestamps.txt",
 ];
 
 /// One measured run, as listed in runs.json.

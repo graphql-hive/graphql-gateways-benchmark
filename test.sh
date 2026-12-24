@@ -17,8 +17,8 @@ set -Eeuo pipefail
 #   SKIP_BUILD=1                # use prebuilt target/release/{subgraphs,toolkit}
 #
 # Output of constant and stress, in gateways/<gateway_name>/:
-#   runs/<n>/   data.csv, resources.csv, k6_summary.*, stats.json and, if requests
-#               failed, error_responses.jsonl, for every measured run
+#   runs/<n>/   data.csv, resources.csv, k6_summary.*, stats.json, timestamps.txt
+#               and, if requests failed, error_responses.jsonl, for every run
 #   the same files, copied from the median run
 #   runs.json   gateway version, median, best and worst RPS, and CV across the runs
 
@@ -544,7 +544,7 @@ fi
 # The warmup and earlier tests leave their summaries here; drop them so a
 # failing run can't be mistaken for a result.
 rm -rf runs runs.json data.csv resources.csv k6_summary.json k6_summary.txt \
-  stats.json error_responses.jsonl
+  stats.json error_responses.jsonl timestamps.txt
 
 # The gateway and the subgraphs keep running between the measured runs.
 for ((run = 1; run <= BENCH_RUNS; run++)); do
@@ -602,8 +602,7 @@ echo "Summary:"
 # If CI
 if [[ "${CI:-}" == "true" ]]; then
   # Screenshots show the median run, like the rest of the report.
-  median_run="$(jq -r '.median_run' runs.json)"
-  read -r START_TIME END_TIME < "runs/$median_run/timestamps.txt"
+  read -r START_TIME END_TIME < timestamps.txt
 
   rm -rf $GATEWAY_DIR/overview.png || echo ""
   if ! npx --quiet capture-website-cli "http://localhost:3000/d/01npcT44k/k6?orgId=1&from=${START_TIME}000&to=${END_TIME}000&kiosk" --output $GATEWAY_DIR/overview.png --width 1200 --height 950 --wait-for-network-idle --delay 2; then

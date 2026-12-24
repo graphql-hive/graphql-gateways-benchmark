@@ -64,7 +64,7 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 
 - [Rust](https://www.rust-lang.org/tools/install)
 - [k6](https://k6.io/docs/getting-started/installation/)
-- Node.js (the version in `.node-version`) and `jq`
+- Node.js (the version in `.node-version`)
 
 `test.sh` starts and stops the subgraphs itself.
 
@@ -167,7 +167,7 @@ One run says little about how much the numbers move by themselves. With `BENCH_R
 
 The run with the median RPS is the result. For an even `n` it is the faster of the two middle runs, so every reported number comes from a run that happened. In `gateways/<gateway>/`:
 
-- `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt` and `stats.json`.
+- `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt`, `stats.json` and `timestamps.txt` (start and end, in Unix seconds).
 - The same files next to `runs/` are copies from the median run.
 - `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation of the RPS across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
 - `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
