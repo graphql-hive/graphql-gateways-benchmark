@@ -37,6 +37,7 @@ jobs:
       gateway: ${{ matrix.directory }}
       vu: 50
       time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
+      runs: ${{ github.event_name == 'pull_request' && 3 || 5 }}
       scenarioName: constant-vus-over-time
       runner: ${{ needs.decide-runner.outputs.runner }}
       cpuLimit: 4
@@ -142,6 +143,7 @@ jobs:
       gateway: ${{ matrix.directory }}
       vu: 500
       time: 60s
+      runs: ${{ github.event_name == 'pull_request' && 3 || 5 }}
       scenarioName: ramping-vus
       runner: ${{ needs.decide-runner.outputs.runner }}
       cpuLimit: 4
