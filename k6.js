@@ -11,6 +11,12 @@ const duration = __ENV.BENCH_OVER_TIME || "60s";
 
 const successRate = new Rate("success_rate");
 
+// A few failed responses per VU are logged as "ERRSAMPLE|<json>" lines, which
+// test.sh collects into error_responses.jsonl.
+const maxErrorSamplesPerVU = 5;
+const maxErrorBodyLength = 1024;
+let errorSamples = 0;
+
 const summaryTrendStats = [
   "avg",
   "min",
@@ -191,7 +197,13 @@ function makeGraphQLRequest() {
     },
     "valid response structure": (resp) => {
       return runOnce("valid response structure", () => {
-        const json = resp.json();
+        let json;
+        try {
+          json = resp.json();
+        } catch {
+          // No body, or not JSON. Throwing here would skip successRate below.
+          return false;
+        }
 
         let isValid = checkResponseStructure(json);
 
@@ -209,6 +221,20 @@ function makeGraphQLRequest() {
   });
 
   successRate.add(ok);
+
+  if (!ok && errorSamples < maxErrorSamplesPerVU) {
+    errorSamples++;
+    console.log(
+      "ERRSAMPLE|" +
+        JSON.stringify({
+          vu: __VU,
+          iteration: __ITER,
+          status: res.status,
+          error: res.error,
+          body: (res.body || "").slice(0, maxErrorBodyLength),
+        })
+    );
+  }
 }
 
 function checkResponseStructure(x) {

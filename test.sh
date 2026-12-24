@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Usage: ./test.sh <gateway_name>
+# Usage: ./test.sh <gateway_name> <constant|stress|planning|planning-large>
 # Optional env:
 #   GATEWAY_CPUSET="4-15"  # logical CPUs for the gateway
 #   SUBGRAPHS_CPUSET="2-3" # logical CPUs for the subgraphs
 #   LOAD_CPUSET="0-1"      # logical CPUs for k6
 #   CPU_LIMIT=16           # maximum logical CPUs to allocate
 #   WAIT_FOR_URL="http://127.0.0.1:4000/health"  # healthcheck URL
-#   WARMUP_SECONDS=15
-#   MEASURE_SECONDS=60
-#   LOAD_MODE="constant"        # "constant", "stress", "planning" or "planning-large"
+#   WARMUP_SECONDS=15           # one warmup before the measured runs, discarded
+#   MEASURE_SECONDS=60          # duration of each measured run in constant mode
+#                               # (BENCH_OVER_TIME="60s" does the same, as a k6 duration)
+#   BENCH_RUNS=1                # constant and stress: measured runs; the median by RPS is reported
 #   PLANNING_ITERATIONS=1000    # planning modes: measured iterations per query tier
 #                               # (default: 1000, or 200 for planning-large)
 #   SKIP_BUILD=1                # use prebuilt target/release/{subgraphs,toolkit}
+#
+# Output of constant and stress, in gateways/<gateway_name>/:
+#   runs/<n>/   data.csv, resources.csv, k6_summary.*, stats.json and, if requests
+#               failed, error_responses.jsonl, for every measured run
+#   the same files, copied from the median run
+#   runs.json   gateway version, median, best and worst RPS, and CV across the runs
 
 command -v realpath >/dev/null || { echo "realpath required"; exit 1; }
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
@@ -53,7 +60,16 @@ fi
 
 # Defaults
 WARMUP_SECONDS="${WARMUP_SECONDS:-15}"
-MEASURE_SECONDS="${MEASURE_SECONDS:-60}"
+if [[ -n "${MEASURE_SECONDS:-}" ]]; then
+  MEASURE_DURATION="${MEASURE_SECONDS}s"
+else
+  MEASURE_DURATION="${BENCH_OVER_TIME:-60s}"
+fi
+BENCH_RUNS="${BENCH_RUNS:-1}"
+if ! [[ "$BENCH_RUNS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: BENCH_RUNS must be a positive integer (got '$BENCH_RUNS')." >&2
+  exit 1
+fi
 K6_API_ADDR="127.0.0.1:6565"
 
 # Check for required commands
@@ -312,6 +328,7 @@ cleanup() {
     tail -n 100 "$GATEWAY_DIR/gateway_log.txt" >&2 || true
   fi
 }
+# Usage: print_peak_resource_usage <resources.csv>
 print_peak_resource_usage() {
   awk -F, '
     NR > 1 {
@@ -329,7 +346,23 @@ print_peak_resource_usage() {
         print "Peak resource usage: unavailable (no resource samples)"
       }
     }
-  ' resources.csv
+  ' "$1"
+}
+
+# k6.js logs a capped sample of failed responses as "ERRSAMPLE|<json>" lines.
+# Move them to error_responses.jsonl and show the rest of k6's log, shortened.
+# Usage: collect_k6_log <run dir>
+collect_k6_log() {
+  local log="$1/k6_console.log"
+  [[ -f "$log" ]] || return 0
+  sed -n 's/^ERRSAMPLE|//p' "$log" > "$1/error_responses.jsonl"
+  if [[ -s "$1/error_responses.jsonl" ]]; then
+    echo "WARN: some requests failed, see $1/error_responses.jsonl" >&2
+  else
+    rm -f "$1/error_responses.jsonl"
+  fi
+  awk '!/^ERRSAMPLE\|/ { if (++n <= 20) print } END { if (n > 20) print "... " n - 20 " more k6 log lines" }' "$log" >&2
+  rm -f "$log"
 }
 
 trap cleanup EXIT
@@ -481,7 +514,7 @@ if [[ "$LOAD_MODE" == "planning" ]]; then
   kill "$MONITOR_PID" >/dev/null 2>&1 || true
   wait "$MONITOR_PID" >/dev/null 2>&1 || true
   MONITOR_PID=""
-  print_peak_resource_usage
+  print_peak_resource_usage resources.csv
   if (( planning_exit != 0 )); then
     exit "$planning_exit"
   fi
@@ -498,60 +531,80 @@ echo "Warmup ($WARMUP_SECONDS s) ..."
 maybe_taskset "${LOAD_CPUSET}" k6 run -e SUMMARY_PATH="$(pwd)" \
   -e MODE="constant" -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" -e BENCH_OVER_TIME="${WARMUP_SECONDS}s" "$SCRIPT_DIR/k6.js" >/dev/null
 
-# Start the measured load in the background so its CPU and RSS can be sampled.
 export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
 export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
-export START_TIME="$(date +%s)"
-load_cmd=(k6 run)
-if [[ "${CI:-}" == "true" ]]; then
-  load_cmd+=(--out=experimental-prometheus-rw)
-fi
-load_cmd+=(--out "json=$GATEWAY_DIR/k6_metrics.json" --address "$K6_API_ADDR" \
-  -e SUMMARY_PATH="$(pwd)" -e MODE="$LOAD_MODE" \
-  -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" \
-  -e BENCH_OVER_TIME="${MEASURE_SECONDS}s" "$SCRIPT_DIR/k6.js")
-if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
-  taskset -c "$LOAD_CPUSET" "${load_cmd[@]}" &
-else
-  "${load_cmd[@]}" &
-fi
-K6_PID=$!
 
-# Monitor gateway, subgraphs, and load generator while k6 is running.
-monitor_target_opts=()
+# Monitor target: the process group if available, otherwise the leader's tree.
 if [[ -n "$GATEWAY_PGID" ]]; then
   monitor_target_opts=("-g" "$GATEWAY_PGID")
 else
   monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
 fi
-echo "Starting monitoring for ${monitor_target_opts[0]} ${monitor_target_opts[1]} ..."
-"$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -l "$K6_PID" -s "$SUBGRAPHS_PIDS" -o data.csv -r resources.csv -i "0.2" >/dev/null 2>&1 &
-MONITOR_PID=$!
-echo "Monitoring started (PID $MONITOR_PID)."
 
-echo "Load test ($MEASURE_SECONDS s) ..."
-load_exit=0
-if wait "$K6_PID"; then
+# The warmup and earlier tests leave their summaries here; drop them so a
+# failing run can't be mistaken for a result.
+rm -rf runs runs.json data.csv resources.csv k6_summary.json k6_summary.txt \
+  stats.json error_responses.jsonl
+
+# The gateway and the subgraphs keep running between the measured runs.
+for ((run = 1; run <= BENCH_RUNS; run++)); do
+  RUN_DIR="$GATEWAY_DIR/runs/$run"
+  mkdir -p "$RUN_DIR"
+
+  echo ""
+  echo "Measured run $run of $BENCH_RUNS ($LOAD_MODE) ..."
+  run_start="$(date +%s)"
+
+  # Run k6 in the background so its CPU and RSS can be sampled.
+  load_cmd=(k6 run)
+  if [[ "${CI:-}" == "true" ]]; then
+    load_cmd+=(--out=experimental-prometheus-rw)
+  fi
+  load_cmd+=(--address "$K6_API_ADDR" \
+    --log-output "file=$RUN_DIR/k6_console.log" --log-format raw \
+    -e SUMMARY_PATH="$RUN_DIR" -e MODE="$LOAD_MODE" \
+    -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" \
+    -e BENCH_OVER_TIME="$MEASURE_DURATION" "$SCRIPT_DIR/k6.js")
+  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
+    load_cmd=(taskset -c "$LOAD_CPUSET" "${load_cmd[@]}")
+  fi
+  "${load_cmd[@]}" &
+  K6_PID=$!
+
+  # Monitor gateway, subgraphs, and load generator while k6 is running.
+  "$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -l "$K6_PID" \
+    -s "$SUBGRAPHS_PIDS" -o "$RUN_DIR/data.csv" -r "$RUN_DIR/resources.csv" -i "0.2" >/dev/null 2>&1 &
+  MONITOR_PID=$!
+
   load_exit=0
-else
-  load_exit=$?
-fi
-sleep 1
-kill "$MONITOR_PID" >/dev/null 2>&1 || true
-wait "$MONITOR_PID" >/dev/null 2>&1 || true
-MONITOR_PID=""
+  wait "$K6_PID" || load_exit=$?
+  sleep 1
+  kill "$MONITOR_PID" >/dev/null 2>&1 || true
+  wait "$MONITOR_PID" >/dev/null 2>&1 || true
+  MONITOR_PID=""
 
-print_peak_resource_usage
-if (( load_exit != 0 )); then
-  exit "$load_exit"
-fi
+  collect_k6_log "$RUN_DIR"
+  print_peak_resource_usage "$RUN_DIR/resources.csv"
+  if (( load_exit != 0 )); then
+    exit "$load_exit"
+  fi
 
-sleep 2
+  sleep 2
+  echo "$run_start $(date +%s)" > "$RUN_DIR/timestamps.txt"
+  "$TOOLKIT" report "$RUN_DIR"
+done
 
-export END_TIME="$(date +%s)"
+echo ""
+echo "Summary:"
+# Copies the median run's files here and writes runs.json.
+"$TOOLKIT" aggregate "$GATEWAY_DIR"
 
 # If CI
 if [[ "${CI:-}" == "true" ]]; then
+  # Screenshots show the median run, like the rest of the report.
+  median_run="$(jq -r '.median_run' runs.json)"
+  read -r START_TIME END_TIME < "runs/$median_run/timestamps.txt"
+
   rm -rf $GATEWAY_DIR/overview.png || echo ""
   if ! npx --quiet capture-website-cli "http://localhost:3000/d/01npcT44k/k6?orgId=1&from=${START_TIME}000&to=${END_TIME}000&kiosk" --output $GATEWAY_DIR/overview.png --width 1200 --height 950 --wait-for-network-idle --delay 2; then
     echo "WARN: Failed to capture overview.png; continuing benchmark without screenshots." >&2
@@ -561,9 +614,6 @@ if [[ "${CI:-}" == "true" ]]; then
   if ! npx --quiet capture-website-cli "http://localhost:3000/d-solo/01npcT44k/k6?orgId=1&from=${START_TIME}000&to=${END_TIME}000&panelId=41" --output $GATEWAY_DIR/http.png --width 1200 --height 950 --wait-for-network-idle --delay 2; then
     echo "WARN: Failed to capture http.png; continuing benchmark without screenshots." >&2
   fi
-
 fi
-echo "Summary:"
-"$TOOLKIT" report "$(pwd)"
 
 echo "Test for gateway '$GATEWAY_NAME' completed successfully."
