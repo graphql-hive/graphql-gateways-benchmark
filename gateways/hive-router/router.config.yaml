@@ -2,8 +2,12 @@ supergraph:
   source: file
   path: ./supergraph.graphql
 log:
-  level: info
+  level: error
 traffic_shaping:
-  router:
-    dedupe:
-      enabled: true
+  entity_reuse: true
+  http_client_mode: per_worker
+headers:
+  all:
+    request:
+      - propagate:
+          named: Authorization

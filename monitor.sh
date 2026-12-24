@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Samples CPU, RSS, PSS, and k6 metrics for an entire process group.
-# Usage: ./memory.sh [-g <pgid> | -p <pid>] [-o data.csv] [-i 1] [-k k6_api_addr]
+# Samples CPU, RSS, and k6 metrics for the gateway, subgraphs, and load generator.
+# Usage: ./monitor.sh [-g <pgid> | -p pid] [-l k6_pid] [-s subgraph_pids]
+#                      [-o data.csv] [-r resources.csv] [-i 1] [-k k6_api_addr]
 #   -g PGID        Process group id to monitor (required if -p not set)
 #   -p PID         Leader process id to monitor (required if -g not set)
 #   -o OUTPUT      CSV file (default: data.csv)
@@ -14,15 +15,28 @@ LEADER_PID=""
 OUTPUT_FILE="data.csv"
 INTERVAL="1"
 K6_API=""
+K6_PID=""
+SUBGRAPH_PIDS=""
+RESOURCES_FILE="resources.csv"
+PREVIOUS_GATEWAY_TICKS=""
+PREVIOUS_SUBGRAPH_TICKS=""
+PREVIOUS_K6_TICKS=""
+PREVIOUS_GATEWAY_NS=""
+PREVIOUS_SUBGRAPH_NS=""
+PREVIOUS_K6_NS=""
+CLK_TCK="$(getconf CLK_TCK 2>/dev/null || echo 100)"
 
-while getopts ":g:p:o:i:k:" opt; do
+while getopts ":g:p:o:i:k:l:s:r:" opt; do
   case "$opt" in
     g) PGID="$OPTARG" ;;
     p) LEADER_PID="$OPTARG" ;;
     o) OUTPUT_FILE="$OPTARG" ;;
     i) INTERVAL="$OPTARG" ;;
     k) K6_API="$OPTARG" ;;
-    *) echo "Usage: $0 [-g <pgid> | -p <pid>] [-o output.csv] [-i interval] [-k k6_api]"; exit 1 ;;
+    l) K6_PID="$OPTARG" ;;
+    s) SUBGRAPH_PIDS="$OPTARG" ;;
+    r) RESOURCES_FILE="$OPTARG" ;;
+    *) echo "Usage: $0 [-g <pgid> | -p <pid>] [-l k6_pid] [-s subgraph_pids] [-o data.csv] [-r resources.csv] [-i interval] [-k k6_api]"; exit 1 ;;
   esac
 done
 
@@ -39,6 +53,7 @@ else
 fi
 
 echo "Seconds,VUs,RPS,P95_ms,Req_success_rate,Total_CPU,Total_RSS_KB" > "$OUTPUT_FILE"
+echo "Seconds,Gateway_CPU,Gateway_RSS_KB,Subgraphs_CPU,Subgraphs_RSS_KB,K6_CPU,K6_RSS_KB,Combined_CPU,Combined_RSS_KB" > "$RESOURCES_FILE"
 
 # Helper: list all PIDs in the process group
 get_target_pids() {
@@ -92,14 +107,67 @@ get_k6_metrics() {
 
 
 sum_cpu_rss() {
-  local pids="$1"
+  local pids="$1" role="$2"
   # If no PIDs, return zero values.
   if [[ -z "$pids" ]]; then
-    printf "0.00,0\n"
+    CPU_RESULT="0.00"
+    RSS_RESULT=0
     return
   fi
-  # Build arguments for ps. This is more portable across macOS and Linux.
-  # It handles multiple PIDs by creating multiple -p arguments.
+  # On Linux, sample /proc CPU ticks so values reflect this interval rather
+  # than ps's lifetime-average CPU percentage.
+  if [[ -r /proc/stat ]]; then
+    local ticks=0 rss=0 pid stat rest user_ticks system_ticks previous delta rss_value previous_ns elapsed_ns
+    local -a fields
+    for pid in $pids; do
+      [[ -r "/proc/$pid/stat" ]] || continue
+      IFS= read -r stat < "/proc/$pid/stat" || continue
+      rest="${stat##*) }"
+      read -ra fields <<< "$rest"
+      ((${#fields[@]} >= 13)) || continue
+      user_ticks="${fields[11]}"
+      system_ticks="${fields[12]}"
+      ticks=$((ticks + user_ticks + system_ticks))
+      rss_value=0
+      if [[ -r "/proc/$pid/status" ]]; then
+        while read -r label value _; do
+          if [[ "$label" == "VmRSS:" ]]; then rss_value="$value"; break; fi
+        done < "/proc/$pid/status"
+      fi
+      rss=$((rss + ${rss_value:-0}))
+    done
+    ROLE_SAMPLE_TIME_NS="$(date +%s%N)"
+    case "$role" in
+      gateway) previous="${PREVIOUS_GATEWAY_TICKS:-$ticks}" ;;
+      subgraphs) previous="${PREVIOUS_SUBGRAPH_TICKS:-$ticks}" ;;
+      k6) previous="${PREVIOUS_K6_TICKS:-$ticks}" ;;
+    esac
+    delta=$((ticks - previous))
+    case "$role" in
+      gateway)
+        PREVIOUS_GATEWAY_TICKS="$ticks"
+        previous_ns="${PREVIOUS_GATEWAY_NS:-$ROLE_SAMPLE_TIME_NS}"
+        PREVIOUS_GATEWAY_NS="$ROLE_SAMPLE_TIME_NS"
+        ;;
+      subgraphs)
+        PREVIOUS_SUBGRAPH_TICKS="$ticks"
+        previous_ns="${PREVIOUS_SUBGRAPH_NS:-$ROLE_SAMPLE_TIME_NS}"
+        PREVIOUS_SUBGRAPH_NS="$ROLE_SAMPLE_TIME_NS"
+        ;;
+      k6)
+        PREVIOUS_K6_TICKS="$ticks"
+        previous_ns="${PREVIOUS_K6_NS:-$ROLE_SAMPLE_TIME_NS}"
+        PREVIOUS_K6_NS="$ROLE_SAMPLE_TIME_NS"
+        ;;
+    esac
+    elapsed_ns=$((ROLE_SAMPLE_TIME_NS - previous_ns))
+    CPU_RESULT="$(awk -v delta="$delta" -v hz="$CLK_TCK" -v elapsed_ns="$elapsed_ns" \
+      'BEGIN { printf("%.2f", (elapsed_ns > 0 ? delta / hz / (elapsed_ns / 1000000000) * 100 : 0)) }')"
+    RSS_RESULT="$rss"
+    return
+  fi
+
+  # macOS fallback: ps reports average CPU since process start.
   local ps_args=()
   for pid in $pids; do
     ps_args+=(-p "$pid")
@@ -107,13 +175,27 @@ sum_cpu_rss() {
   # On macOS, `ps -o %cpu,rss` includes a header, which awk can skip with NR>1.
   # The '=' to suppress headers is a Linux-specific feature.
   # The || clause provides a fallback if ps or awk fails.
-  ps "${ps_args[@]}" -o %cpu,rss 2>/dev/null | awk '
-    NR > 1 { cpu+=$1; rss+=$2 } END { printf("%.2f,%d\n", cpu, rss) }
-  ' || printf "0.00,0\n"
+  read -r CPU_RESULT RSS_RESULT < <(
+    ps "${ps_args[@]}" -o %cpu,rss 2>/dev/null | awk '
+      NR > 1 { cpu+=$1; rss+=$2 } END { printf("%.2f %d\n", cpu, rss) }
+    '
+  )
+  CPU_RESULT="${CPU_RESULT:-0.00}"
+  RSS_RESULT="${RSS_RESULT:-0}"
 }
 
 START_TIME=$(date +%s)
+if [[ -r /proc/stat ]]; then
+  START_TIME_NS="$(date +%s%N)"
+else
+  START_TIME_NS="$((START_TIME * 1000000000))"
+fi
 while true; do
+  if [[ -r /proc/stat ]]; then
+    SAMPLE_TIME_NS="$(date +%s%N)"
+  else
+    SAMPLE_TIME_NS="$(( $(date +%s) * 1000000000 ))"
+  fi
   PIDS="$(get_target_pids)"
   if [[ -z "$PIDS" ]]; then
     if [[ -n "$PGID" ]]; then
@@ -130,16 +212,26 @@ while true; do
   IFS=',' read -r VUS RPS P95_MS REQ_SUCCESS_RATE <<< "$k6_metrics"
 
   # CPU & RSS
-  CPU_RSS="$(sum_cpu_rss "$PIDS")"
-  CPU="$(echo "$CPU_RSS" | cut -d, -f1)"
-  RSS_KB="$(echo "$CPU_RSS" | cut -d, -f2)"
+  sum_cpu_rss "$PIDS" gateway
+  CPU="$CPU_RESULT"
+  RSS_KB="$RSS_RESULT"
+  sum_cpu_rss "$SUBGRAPH_PIDS" subgraphs
+  SUBGRAPH_CPU="$CPU_RESULT"
+  SUBGRAPH_RSS_KB="$RSS_RESULT"
+  sum_cpu_rss "$K6_PID" k6
+  K6_CPU="$CPU_RESULT"
+  K6_RSS_KB="$RSS_RESULT"
 
-  # recording only if the VUS is greater than 0
+  # k6 time-series samples only apply while the test has active VUs.
   if [[ $VUS -gt 0 ]]; then
       NOW=$(date +%s)
       ELAPSED=$((NOW - START_TIME))
       echo "$ELAPSED,$VUS,$RPS,$P95_MS,$REQ_SUCCESS_RATE,$CPU,$RSS_KB" >> "$OUTPUT_FILE"
   fi
+  COMBINED_CPU="$(awk -v g="$CPU" -v s="$SUBGRAPH_CPU" -v k="$K6_CPU" 'BEGIN { printf("%.2f", g+s+k) }')"
+  COMBINED_RSS_KB=$((RSS_KB + SUBGRAPH_RSS_KB + K6_RSS_KB))
+  RESOURCES_ELAPSED="$(awk -v now="$SAMPLE_TIME_NS" -v start="$START_TIME_NS" 'BEGIN { printf("%.3f", (now-start)/1000000000) }')"
+  echo "$RESOURCES_ELAPSED,$CPU,$RSS_KB,$SUBGRAPH_CPU,$SUBGRAPH_RSS_KB,$K6_CPU,$K6_RSS_KB,$COMBINED_CPU,$COMBINED_RSS_KB" >> "$RESOURCES_FILE"
 
   sleep "$INTERVAL"
 done

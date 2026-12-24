@@ -3,12 +3,17 @@ set -Eeuo pipefail
 
 # Usage: ./test.sh <gateway_name>
 # Optional env:
-#   GATEWAY_CPUSET="0-2"   # CPU cores for the gateway
-#   LOAD_CPUSET="3"        # CPU cores for k6
+#   GATEWAY_CPUSET="4-15"  # logical CPUs for the gateway
+#   SUBGRAPHS_CPUSET="2-3" # logical CPUs for the subgraphs
+#   LOAD_CPUSET="0-1"      # logical CPUs for k6
+#   CPU_LIMIT=16           # maximum logical CPUs to allocate
 #   WAIT_FOR_URL="http://127.0.0.1:4000/health"  # healthcheck URL
 #   WARMUP_SECONDS=15
 #   MEASURE_SECONDS=60
-#   LOAD_MODE="constant"        # "constant" or "stress"
+#   LOAD_MODE="constant"        # "constant", "stress", "planning" or "planning-large"
+#   PLANNING_ITERATIONS=1000    # planning modes: measured iterations per query tier
+#                               # (default: 1000, or 200 for planning-large)
+#   SKIP_BUILD=1                # use prebuilt target/release/{subgraphs,toolkit}
 
 command -v realpath >/dev/null || { echo "realpath required"; exit 1; }
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
@@ -34,16 +39,22 @@ GATEWAY_DIR="$SCRIPT_DIR/gateways/$GATEWAY_NAME"
 [[ -d "$GATEWAY_DIR" ]] || { echo "Error: Gateway '$GATEWAY_NAME' not found at '$GATEWAY_DIR'."; exit 1; }
 [[ -x "$GATEWAY_DIR/run.sh" ]] || { echo "Error: '$GATEWAY_DIR/run.sh' missing or not executable. It should 'exec' the binary."; exit 1; }
 
+# planning-large is the planning benchmark pointed at the generated ecommerce
+# supergraph (~80 subgraphs, see scripts/generate-large-graph.ts). Gateways
+# pick the supergraph up from these variables in their run.sh.
+PLANNING_SCENARIO="default"
+if [[ "$LOAD_MODE" == "planning-large" ]]; then
+  LOAD_MODE="planning"
+  PLANNING_SCENARIO="large"
+  export SUPERGRAPH_PATH="$SCRIPT_DIR/large-graph/supergraph.graphql"
+  export COSMO_CONFIG_PATH="$SCRIPT_DIR/large-graph/cosmo-config.json"
+  [[ -f "$SUPERGRAPH_PATH" ]] || { echo "Error: '$SUPERGRAPH_PATH' not found. Run 'npm run generate-large-graph'."; exit 1; }
+fi
+
 # Defaults
 WARMUP_SECONDS="${WARMUP_SECONDS:-15}"
 MEASURE_SECONDS="${MEASURE_SECONDS:-60}"
 K6_API_ADDR="127.0.0.1:6565"
-
-EXTRA_OUT=""
-# If it is CI
-if [[ "${CI:-}" == "true" ]]; then
-  EXTRA_OUT=" --out=experimental-prometheus-rw"
-fi
 
 # Check for required commands
 HAS_SETSID=false
@@ -59,30 +70,174 @@ fi
 CORES="$(get_logical_cores)"
 echo "Host logical CPU cores: $CORES"
 
-CPU_LIMIT="${CPU_LIMIT:-}"
-if [[ -n "$CPU_LIMIT" ]]; then
-  CORES="$CPU_LIMIT"
-  echo "Using CPU_LIMIT for cores: $CORES"
+get_available_cpus() {
+  local cpu_list=""
+  if $HAS_TASKSET; then
+    cpu_list="$(taskset -pc "$$" 2>/dev/null | sed 's/.*: //')"
+  fi
+  if [[ -z "$cpu_list" ]] && [[ -r /proc/self/status ]]; then
+    cpu_list="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+  fi
+  if [[ -n "$cpu_list" ]]; then
+    local part start end cpu
+    IFS=',' read -ra parts <<< "$cpu_list"
+    for part in "${parts[@]}"; do
+      if [[ "$part" == *-* ]]; then
+        start="${part%-*}"
+        end="${part#*-}"
+        for ((cpu = start; cpu <= end; cpu++)); do AVAILABLE_CPUS+=("$cpu"); done
+      else
+        AVAILABLE_CPUS+=("$part")
+      fi
+    done
+  else
+    for ((cpu = 0; cpu < CORES; cpu++)); do AVAILABLE_CPUS+=("$cpu"); done
+  fi
+
+  if [[ -n "${CPU_LIMIT:-}" ]]; then
+    if (( CPU_LIMIT < ${#AVAILABLE_CPUS[@]} )); then
+      AVAILABLE_CPUS=("${AVAILABLE_CPUS[@]:0:CPU_LIMIT}")
+    fi
+  fi
+}
+
+AVAILABLE_CPUS=()
+get_available_cpus
+
+cpu_is_allowed() {
+  local candidate="$1" allowed
+  for allowed in "${AVAILABLE_CPUS[@]}"; do
+    [[ "$candidate" == "$allowed" ]] && return 0
+  done
+  return 1
+}
+
+# Group logical CPUs by physical core where topology is available, then keep
+# k6 and the subgraphs off the gateway's physical cores by default.
+CORE_KEYS=()
+CORE_CPU_LISTS=()
+if command -v lscpu >/dev/null 2>&1; then
+  while IFS=, read -r cpu core socket online; do
+    [[ "$online" == "Y" ]] && cpu_is_allowed "$cpu" || continue
+    key="$socket:$core"
+    key_index=-1
+    for i in "${!CORE_KEYS[@]}"; do
+      if [[ "${CORE_KEYS[$i]}" == "$key" ]]; then key_index="$i"; break; fi
+    done
+    if ((key_index == -1)); then
+      CORE_KEYS+=("$key")
+      CORE_CPU_LISTS+=("$cpu")
+    else
+      CORE_CPU_LISTS[$key_index]+=",$cpu"
+    fi
+  done < <(lscpu -p=CPU,CORE,SOCKET,ONLINE 2>/dev/null | awk -F, '!/^#/ {print $1 "," $2 "," $3 "," $4}')
 fi
 
-# --- Automatic CPU Allocation ---
-# Default LOAD_CPUSET to the first core (0) if not provided by the user.
-LOAD_CPUSET="${LOAD_CPUSET:-0}"
+if ((${#CORE_KEYS[@]} == 0)); then
+  for cpu in "${AVAILABLE_CPUS[@]}"; do
+    CORE_KEYS+=("$cpu")
+    CORE_CPU_LISTS+=("$cpu")
+  done
+fi
 
-# Default GATEWAY_CPUSET to all other cores if not provided by the user.
-if [[ -z "${GATEWAY_CPUSET:-}" ]]; then
-  if (( CORES > 1 )); then
-    # If more than 1 core, use cores 1 to N-1 for the gateway.
-    GATEWAY_CPUSET="1-$((CORES - 1))"
+default_load=""
+default_subgraphs=""
+default_gateway=""
+if ((${#CORE_KEYS[@]} < 3 && ${#AVAILABLE_CPUS[@]} >= 3)); then
+  # With too few physical cores to reserve one whole core per role, allocate
+  # disjoint logical CPUs instead. This preserves a 2-CPU gateway on a
+  # four-logical-CPU runner, though SMT siblings may still contend physically.
+  echo "WARN: Fewer than three physical cores are available; roles will use disjoint logical CPUs and may share SMT cores." >&2
+  default_load="${AVAILABLE_CPUS[0]}"
+  default_subgraphs="${AVAILABLE_CPUS[1]}"
+  for cpu in "${AVAILABLE_CPUS[@]:2}"; do
+    default_gateway+="${default_gateway:+,}${cpu}"
+  done
+elif ((${#CORE_KEYS[@]} >= 3)); then
+  default_load="${CORE_CPU_LISTS[0]}"
+  default_subgraphs="${CORE_CPU_LISTS[1]}"
+  for core_cpus in "${CORE_CPU_LISTS[@]:2}"; do
+    default_gateway+="${default_gateway:+,}${core_cpus}"
+  done
+elif ((${#CORE_KEYS[@]} == 2)); then
+  echo "WARN: Only two physical cores are available; gateway and subgraphs will share one." >&2
+  default_load="${CORE_CPU_LISTS[0]}"
+  default_subgraphs="${CORE_CPU_LISTS[1]}"
+  default_gateway="$default_subgraphs"
+else
+  echo "WARN: Only one physical core is available; k6, gateway, and subgraphs will share it." >&2
+  default_load="${CORE_CPU_LISTS[0]}"
+  default_subgraphs="$default_load"
+  default_gateway="$default_load"
+fi
+
+# Optional role allocation by physical-core groups. If the requested number of
+# groups is not available, fall back to disjoint logical CPUs when possible.
+if [[ -n "${LOAD_CORE_COUNT:-}${SUBGRAPHS_CORE_COUNT:-}${GATEWAY_CORE_COUNT:-}" ]]; then
+  load_core_count="${LOAD_CORE_COUNT:-1}"
+  subgraphs_core_count="${SUBGRAPHS_CORE_COUNT:-1}"
+  gateway_core_count="${GATEWAY_CORE_COUNT:-1}"
+  if [[ "$load_core_count" =~ ^[1-9][0-9]*$ &&
+        "$subgraphs_core_count" =~ ^[1-9][0-9]*$ &&
+        "$gateway_core_count" =~ ^[1-9][0-9]*$ ]]; then
+    requested_core_count=$((load_core_count + subgraphs_core_count + gateway_core_count))
+    automatic_load="$default_load"
+    automatic_subgraphs="$default_subgraphs"
+    automatic_gateway="$default_gateway"
+    default_load=""
+    default_subgraphs=""
+    default_gateway=""
+    if ((${#CORE_KEYS[@]} >= requested_core_count)); then
+      core_index=0
+      for ((i = 0; i < load_core_count; i++)); do
+        default_load+="${default_load:+,}${CORE_CPU_LISTS[$core_index]}"
+        core_index=$((core_index + 1))
+      done
+      for ((i = 0; i < subgraphs_core_count; i++)); do
+        default_subgraphs+="${default_subgraphs:+,}${CORE_CPU_LISTS[$core_index]}"
+        core_index=$((core_index + 1))
+      done
+      for ((i = 0; i < gateway_core_count; i++)); do
+        default_gateway+="${default_gateway:+,}${CORE_CPU_LISTS[$core_index]}"
+        core_index=$((core_index + 1))
+      done
+      if [[ "${GATEWAY_LOGICAL_CPUS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        IFS=',' read -ra gateway_cpus <<< "$default_gateway"
+        default_gateway="$(IFS=,; echo "${gateway_cpus[*]:0:GATEWAY_LOGICAL_CPUS}")"
+      fi
+    elif ((${#AVAILABLE_CPUS[@]} >= requested_core_count)); then
+      echo "WARN: Requested role core groups are unavailable; assigning disjoint logical CPUs instead." >&2
+      cpu_index=0
+      for ((i = 0; i < load_core_count; i++)); do
+        default_load+="${default_load:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        cpu_index=$((cpu_index + 1))
+      done
+      for ((i = 0; i < subgraphs_core_count; i++)); do
+        default_subgraphs+="${default_subgraphs:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        cpu_index=$((cpu_index + 1))
+      done
+      for ((i = 0; i < gateway_core_count; i++)); do
+        default_gateway+="${default_gateway:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        cpu_index=$((cpu_index + 1))
+      done
+    else
+      echo "WARN: Not enough CPUs for requested role allocation; using automatic allocation." >&2
+      default_load="$automatic_load"
+      default_subgraphs="$automatic_subgraphs"
+      default_gateway="$automatic_gateway"
+    fi
   else
-    # On a single-core machine, use core 0 for the gateway as well.
-    # This is not ideal for benchmarking but prevents the script from failing.
-    GATEWAY_CPUSET="0"
+    echo "WARN: LOAD_CORE_COUNT, SUBGRAPHS_CORE_COUNT, and GATEWAY_CORE_COUNT must be positive integers." >&2
   fi
 fi
 
+LOAD_CPUSET="${LOAD_CPUSET:-$default_load}"
+SUBGRAPHS_CPUSET="${SUBGRAPHS_CPUSET:-$default_subgraphs}"
+GATEWAY_CPUSET="${GATEWAY_CPUSET:-$default_gateway}"
+
 if $HAS_TASKSET; then
   [[ -n "${GATEWAY_CPUSET:-}" ]] && echo "Gateway pinned to CPU set: $GATEWAY_CPUSET"
+  [[ -n "${SUBGRAPHS_CPUSET:-}" ]] && echo "Subgraphs pinned to CPU set: $SUBGRAPHS_CPUSET"
   [[ -n "${LOAD_CPUSET:-}"    ]] && echo "Load gen pinned to CPU set: $LOAD_CPUSET"
 fi
 
@@ -108,6 +263,116 @@ set_affinity_group() {
     taskset -pc "$cpus" "$pid" >/dev/null 2>&1 || true
   done <<< "$pids"
 }
+
+SUBGRAPHS_PID=""
+GATEWAY_LEADER_PID=""
+GATEWAY_PGID=""
+MONITOR_PID=""
+
+cleanup() {
+  local exit_code=$?
+  echo ""
+  echo "Cleaning up ..."
+  if [[ -n "${MONITOR_PID:-}" ]] && ps -p "$MONITOR_PID" >/dev/null 2>&1; then
+    echo "Stopping monitor (PID $MONITOR_PID) ..."
+    kill "$MONITOR_PID" >/dev/null 2>&1 || true
+    wait "$MONITOR_PID" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "${GATEWAY_PGID:-}" ]]; then
+    echo "Stopping gateway group (-$GATEWAY_PGID) ..."
+    kill -TERM "-$GATEWAY_PGID" >/dev/null 2>&1 || true
+    sleep 2
+    kill -KILL "-$GATEWAY_PGID" >/dev/null 2>&1 || true
+  elif [[ -n "${GATEWAY_LEADER_PID:-}" ]] &&
+       ps -p "$GATEWAY_LEADER_PID" >/dev/null 2>&1; then
+    echo "Stopping gateway process tree (PID $GATEWAY_LEADER_PID) ..."
+    pkill -P "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+    kill -TERM "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+    sleep 2
+    kill -KILL "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "${SUBGRAPHS_PID:-}" ]] &&
+     ps -p "$SUBGRAPHS_PID" >/dev/null 2>&1; then
+    echo "Stopping subgraphs (PID $SUBGRAPHS_PID) ..."
+    kill -TERM "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
+    for _ in {1..20}; do
+      ps -p "$SUBGRAPHS_PID" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+    kill -KILL "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
+    wait "$SUBGRAPHS_PID" >/dev/null 2>&1 || true
+  fi
+
+  if ((exit_code != 0)) &&
+     [[ -n "${GATEWAY_LEADER_PID:-}" ]] &&
+     [[ -s "$GATEWAY_DIR/gateway_log.txt" ]]; then
+    echo "Gateway log tail ($GATEWAY_DIR/gateway_log.txt):" >&2
+    tail -n 100 "$GATEWAY_DIR/gateway_log.txt" >&2 || true
+  fi
+}
+print_peak_resource_usage() {
+  awk -F, '
+    NR > 1 {
+      if (!seen || $2 > gateway) gateway = $2
+      if (!seen || $3 > gateway_rss) gateway_rss = $3
+      if (!seen || $4 > subgraphs) subgraphs = $4
+      if (!seen || $6 > k6) k6 = $6
+      seen = 1
+    }
+    END {
+      if (seen) {
+        printf "Peak CPU usage: gateway %.2f%%, subgraphs %.2f%%, k6 %.2f%%\n", gateway, subgraphs, k6
+        printf "Peak gateway memory (RSS): %.2f MB\n", gateway_rss / 1024
+      } else {
+        print "Peak resource usage: unavailable (no resource samples)"
+      }
+    }
+  ' resources.csv
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if pgrep -x subgraphs >/dev/null 2>&1; then
+  echo "Error: a subgraphs process is already running. Stop it before starting a test." >&2
+  exit 1
+fi
+
+# CI builds these once in a separate job and sets SKIP_BUILD=1.
+if [[ -z "${SKIP_BUILD:-}" ]]; then
+  echo "Building subgraphs and toolkit ..."
+  (cd "$SCRIPT_DIR" && cargo build --release -p subgraphs -p toolkit)
+fi
+TOOLKIT="$SCRIPT_DIR/target/release/toolkit"
+
+echo "Starting subgraphs ..."
+subgraphs_cmd=(env PORT=4200 "$SCRIPT_DIR/target/release/subgraphs")
+if $HAS_TASKSET && [[ -n "$SUBGRAPHS_CPUSET" ]]; then
+  subgraphs_cmd=("taskset" "-c" "$SUBGRAPHS_CPUSET" "${subgraphs_cmd[@]}")
+fi
+"${subgraphs_cmd[@]}" >"$SCRIPT_DIR/subgraphs.log" 2>&1 &
+SUBGRAPHS_PID=$!
+
+SUBGRAPHS_READY=false
+for _ in {1..60}; do
+  if curl -fsS --max-time 1 http://127.0.0.1:4200/health >/dev/null 2>&1; then
+    SUBGRAPHS_READY=true
+    break
+  fi
+  if ! ps -p "$SUBGRAPHS_PID" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+if ! $SUBGRAPHS_READY; then
+  echo "Error: subgraphs failed to become ready. See '$SCRIPT_DIR/subgraphs.log'." >&2
+  exit 1
+fi
+
+SUBGRAPHS_PIDS="$SUBGRAPHS_PID"
 
 cd "$GATEWAY_DIR"
 
@@ -175,43 +440,84 @@ else
   echo "Gateway Leader PID: $GATEWAY_LEADER_PID"
 fi
 
-# Cleanup handler to stop all related processes.
-cleanup() {
-  echo ""
-  echo "Cleaning up ..."
-  if [[ -n "${MONITOR_PID:-}" ]] && ps -p "$MONITOR_PID" >/dev/null 2>&1; then
-    echo "Stopping monitor (PID $MONITOR_PID) ..."
-    kill "$MONITOR_PID" >/dev/null 2>&1 || true
-  fi
+if [[ "$LOAD_MODE" == "planning" ]]; then
+  # The planning benchmark sends requests from k6's setup() right away, so
+  # wait until the gateway actually serves GraphQL.
+  echo "Waiting for the gateway to serve GraphQL ..."
+  for _ in {1..120}; do
+    if curl -fsS --max-time 1 -H 'Content-Type: application/json' \
+      -d '{"query":"{ __typename }"}' "http://127.0.0.1:4000/graphql" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
 
-  # Check if gateway process exists before trying to kill.
-  if ! ps -p "$GATEWAY_LEADER_PID" >/dev/null 2>&1; then
-    return # Gateway process is already gone.
+  echo "Query planning benchmark ..."
+  planning_cmd=(k6 run --address "$K6_API_ADDR" -e SUMMARY_PATH="$(pwd)" \
+    -e PLANNING_SCENARIO="$PLANNING_SCENARIO" "$SCRIPT_DIR/k6-planning.js")
+  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
+    planning_cmd=("taskset" "-c" "$LOAD_CPUSET" "${planning_cmd[@]}")
   fi
+  "${planning_cmd[@]}" &
+  K6_PID=$!
 
+  monitor_target_opts=()
   if [[ -n "$GATEWAY_PGID" ]]; then
-    echo "Stopping gateway group (-$GATEWAY_PGID) ..."
-    kill -TERM "-$GATEWAY_PGID" >/dev/null 2>&1 || true
-    sleep 2
-    kill -KILL "-$GATEWAY_PGID" >/dev/null 2>&1 || true
+    monitor_target_opts=("-g" "$GATEWAY_PGID")
   else
-    # Without a PGID, we kill the process tree starting from the leader PID.
-    # This is a fallback for non-Linux systems.
-    echo "Stopping gateway process tree (PID $GATEWAY_LEADER_PID) ..."
-    pkill -P "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true # Kill children
-    kill -TERM "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
-    sleep 2
-    kill -KILL "$GATEWAY_LEADER_PID" >/dev/null 2>&1 || true
+    monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
   fi
-}
-trap cleanup EXIT INT TERM
+  "$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -l "$K6_PID" \
+    -s "$SUBGRAPHS_PIDS" -o data.csv -r resources.csv -i "0.2" >/dev/null 2>&1 &
+  MONITOR_PID=$!
+
+  planning_exit=0
+  if wait "$K6_PID"; then
+    planning_exit=0
+  else
+    planning_exit=$?
+  fi
+  sleep 0.2
+  kill "$MONITOR_PID" >/dev/null 2>&1 || true
+  wait "$MONITOR_PID" >/dev/null 2>&1 || true
+  MONITOR_PID=""
+  print_peak_resource_usage
+  if (( planning_exit != 0 )); then
+    exit "$planning_exit"
+  fi
+
+  echo "Summary:"
+  "$TOOLKIT" planning-report "$(pwd)" "$PLANNING_SCENARIO"
+
+  echo "Planning test for gateway '$GATEWAY_NAME' completed successfully."
+  exit 0
+fi
 
 # Warmup
 echo "Warmup ($WARMUP_SECONDS s) ..."
 maybe_taskset "${LOAD_CPUSET}" k6 run -e SUMMARY_PATH="$(pwd)" \
   -e MODE="constant" -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" -e BENCH_OVER_TIME="${WARMUP_SECONDS}s" "$SCRIPT_DIR/k6.js" >/dev/null
 
-# Start monitor, passing PGID if available, otherwise leader PID.
+# Start the measured load in the background so its CPU and RSS can be sampled.
+export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
+export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
+export START_TIME="$(date +%s)"
+load_cmd=(k6 run)
+if [[ "${CI:-}" == "true" ]]; then
+  load_cmd+=(--out=experimental-prometheus-rw)
+fi
+load_cmd+=(--out "json=$GATEWAY_DIR/k6_metrics.json" --address "$K6_API_ADDR" \
+  -e SUMMARY_PATH="$(pwd)" -e MODE="$LOAD_MODE" \
+  -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" \
+  -e BENCH_OVER_TIME="${MEASURE_SECONDS}s" "$SCRIPT_DIR/k6.js")
+if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
+  taskset -c "$LOAD_CPUSET" "${load_cmd[@]}" &
+else
+  "${load_cmd[@]}" &
+fi
+K6_PID=$!
+
+# Monitor gateway, subgraphs, and load generator while k6 is running.
 monitor_target_opts=()
 if [[ -n "$GATEWAY_PGID" ]]; then
   monitor_target_opts=("-g" "$GATEWAY_PGID")
@@ -219,19 +525,26 @@ else
   monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
 fi
 echo "Starting monitoring for ${monitor_target_opts[0]} ${monitor_target_opts[1]} ..."
-"$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -o data.csv -i "0.2" >/dev/null 2>&1 &
+"$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -l "$K6_PID" -s "$SUBGRAPHS_PIDS" -o data.csv -r resources.csv -i "0.2" >/dev/null 2>&1 &
 MONITOR_PID=$!
 echo "Monitoring started (PID $MONITOR_PID)."
 
-# Measure
 echo "Load test ($MEASURE_SECONDS s) ..."
+load_exit=0
+if wait "$K6_PID"; then
+  load_exit=0
+else
+  load_exit=$?
+fi
+sleep 1
+kill "$MONITOR_PID" >/dev/null 2>&1 || true
+wait "$MONITOR_PID" >/dev/null 2>&1 || true
+MONITOR_PID=""
 
-export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
-export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
-
-export START_TIME="$(date +%s)"
-maybe_taskset "${LOAD_CPUSET}" k6 run$EXTRA_OUT --out json=$GATEWAY_DIR/k6_metrics.json --address "$K6_API_ADDR" -e SUMMARY_PATH="$(pwd)" \
-  -e MODE="$LOAD_MODE" -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" -e BENCH_OVER_TIME="${MEASURE_SECONDS}s" "$SCRIPT_DIR/k6.js"
+print_peak_resource_usage
+if (( load_exit != 0 )); then
+  exit "$load_exit"
+fi
 
 sleep 2
 
@@ -251,6 +564,6 @@ if [[ "${CI:-}" == "true" ]]; then
 
 fi
 echo "Summary:"
-cargo run -p toolkit report "$(pwd)"
+"$TOOLKIT" report "$(pwd)"
 
 echo "Test for gateway '$GATEWAY_NAME' completed successfully."
