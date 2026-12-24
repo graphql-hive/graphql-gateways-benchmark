@@ -22,6 +22,11 @@ jobs:
       - name: build subgraphs and toolkit
         run: cargo build --release -p subgraphs -p toolkit
 
+      - name: build Apollo Router v3
+        run: |
+          (cd gateways/apollo-router-v3 && ./install.sh)
+          cp gateways/apollo-router-v3/router target/release/apollo-router-v3
+
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: binaries
@@ -29,3 +34,4 @@ jobs:
           path: |
             target/release/subgraphs
             target/release/toolkit
+            target/release/apollo-router-v3

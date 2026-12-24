@@ -40,7 +40,7 @@ jobs:
       scenarioName: constant-vus-over-time
       runner: ${{ needs.decide-runner.outputs.runner }}
       cpuLimit: 4
-      fork: 2
+      fork: 1
       memoryLimit: 6gb
       mode: constant
       waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
@@ -145,7 +145,7 @@ jobs:
       scenarioName: ramping-vus
       runner: ${{ needs.decide-runner.outputs.runner }}
       cpuLimit: 4
-      fork: 3
+      fork: 1
       memoryLimit: 8gb
       mode: stress
       waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
@@ -184,7 +184,7 @@ jobs:
       scenarioName: query-planning
       runner: ${{ needs.decide-runner.outputs.runner }}
       cpuLimit: 4
-      fork: 2
+      fork: 1
       memoryLimit: 6gb
       mode: planning
       waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
@@ -223,7 +223,7 @@ jobs:
       scenarioName: query-planning-large
       runner: ${{ needs.decide-runner.outputs.runner }}
       cpuLimit: 4
-      fork: 2
+      fork: 1
       memoryLimit: 6gb
       mode: planning-large
       waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
