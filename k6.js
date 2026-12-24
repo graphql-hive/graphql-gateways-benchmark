@@ -77,13 +77,14 @@ function printOnce(identifier, ...args) {
   printIdentifiersMap[identifier] = true;
 }
 
-function runOnce(identifier, cb) {
-  if (runIdentifiersMap[identifier]) {
-    return true;
+// Runs the check until it passes once in this VU. A gateway that keeps sending
+// wrong responses keeps failing, and a correct one pays for the check once.
+function runUntilPassed(identifier, cb) {
+  if (!runIdentifiersMap[identifier]) {
+    runIdentifiersMap[identifier] = cb();
   }
 
-  runIdentifiersMap[identifier] = true;
-  return cb();
+  return runIdentifiersMap[identifier];
 }
 
 const graphqlRequest = {
@@ -196,7 +197,7 @@ function makeGraphQLRequest() {
       return !has_errors;
     },
     "valid response structure": (resp) => {
-      return runOnce("valid response structure", () => {
+      return runUntilPassed("valid response structure", () => {
         let json;
         try {
           json = resp.json();
