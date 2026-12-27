@@ -31,6 +31,10 @@ on:
       fork:
         type: number
         required: true
+      runs:
+        description: Measured runs for the constant and stress modes; the median is reported
+        type: number
+        default: 1
       waitForUrl:
         type: string
 
@@ -85,6 +89,7 @@ jobs:
         env:
           BENCH_VUS: ${{ inputs.vu }}
           BENCH_OVER_TIME: ${{ inputs.time }}
+          BENCH_RUNS: ${{ inputs.runs }}
           MEM_LIMIT: ${{ inputs.memoryLimit }}
           CPU_LIMIT: ${{ inputs.cpuLimit }}
           LOAD_CORE_COUNT: 1
@@ -108,6 +113,10 @@ jobs:
             gateways/${{ inputs.gateway }}/data.csv
             gateways/${{ inputs.gateway }}/resources.csv
             gateways/${{ inputs.gateway }}/stats.json
+            gateways/${{ inputs.gateway }}/runs.json
+            gateways/${{ inputs.gateway }}/runs/
+            gateways/${{ inputs.gateway }}/version.txt
+            gateways/${{ inputs.gateway }}/error_responses.jsonl
             gateways/${{ inputs.gateway }}/k6_planning_summary.json
             gateways/${{ inputs.gateway }}/k6_planning_summary.txt
             gateways/${{ inputs.gateway }}/planning_stats.json

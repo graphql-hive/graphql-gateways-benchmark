@@ -41,7 +41,6 @@ async function fetchAuditScores() {
   const results: Record<GatewayName, string> = {
     "apollo-router": "0.00",
     cosmo: "0.00",
-    grafbase: "0.00",
     "hive-router": "100.00",
   };
 
@@ -52,8 +51,6 @@ async function fetchAuditScores() {
       results["apollo-router"] = score.toFixed(2);
     } else if (item.name === "Cosmo Router") {
       results.cosmo = score.toFixed(2);
-    } else if (item.name === "Grafbase Gateway") {
-      results.grafbase = score.toFixed(2);
     } else if (item.name === "Hive Router") {
       results["hive-router"] = score.toFixed(2);
     }
@@ -316,9 +313,7 @@ export default function App() {
                       demonstrating the highest capacity under stress.
                     </p>
                     <p>
-                      <GatewayNameLabel name="grafbase" /> follows around
-                      <strong> ~1550 RPS</strong>, and
-                      {" "}<GatewayNameLabel name="cosmo" /> peaks around
+                      <GatewayNameLabel name="cosmo" /> peaks around
                       <strong> ~680–690 RPS</strong>.
                     </p>
                     <p>
@@ -346,9 +341,7 @@ export default function App() {
                       low per-request overhead at everyday traffic levels.
                     </p>
                     <p>
-                      <GatewayNameLabel name="grafbase" /> sits around
-                      {" "}<strong>~1500–1600 RPS</strong>, while
-                      {" "}<GatewayNameLabel name="cosmo" /> holds around
+                      <GatewayNameLabel name="cosmo" /> holds around
                       {" "}<strong>~680–690 RPS</strong>.
                     </p>
                     <p>
@@ -368,7 +361,6 @@ export default function App() {
             >
               <RPSChart test={test} gateway="apollo-router" showLeftYAxis />
               <RPSChart test={test} gateway="cosmo" />
-              <RPSChart test={test} gateway="grafbase" />
               <RPSChart test={test} gateway="hive-router" showRightYAxis />
             </MetricChart>
 
@@ -405,7 +397,6 @@ export default function App() {
                     </p>
 
                     <p>
-                      <GatewayNameLabel name="grafbase" /> and{" "}
                       <GatewayNameLabel name="cosmo" /> exhibits a very stable
                       and low latency profile, though at a lower throughput.
                     </p>
@@ -430,9 +421,8 @@ export default function App() {
                       traffic levels.
                     </p>
                     <p>
-                      <GatewayNameLabel name="cosmo" /> and{" "}
-                      <GatewayNameLabel name="grafbase" /> both stabilize
-                      quickly with low, flat curves, but at a higher baseline
+                      <GatewayNameLabel name="cosmo" /> stabilizes
+                      quickly with a low, flat curve, but at a higher baseline
                       than Hive, suggesting additional runtime overhead even
                       when the system isn't under pressure.
                     </p>
@@ -454,7 +444,6 @@ export default function App() {
             >
               <LatencyChart test={test} gateway="apollo-router" showLeftYAxis />
               <LatencyChart test={test} gateway="cosmo" />
-              <LatencyChart test={test} gateway="grafbase" />
               <LatencyChart test={test} gateway="hive-router" showRightYAxis />
             </MetricChart>
 
@@ -478,9 +467,8 @@ export default function App() {
                       architectural efficiency.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-router" /> and
-                      {" "}<GatewayNameLabel name="grafbase" /> are the standouts,
-                      peaking around <strong>150–170%</strong> CPU while delivering
+                      <GatewayNameLabel name="hive-router" /> is the standout,
+                      peaking around <strong>150%</strong> CPU while delivering
                       industry-leading throughput.
                       <br />
                       This showcases an extremely efficient processing model
@@ -515,10 +503,6 @@ export default function App() {
                       .
                     </p>
                     <p>
-                      <GatewayNameLabel name="grafbase" /> runs efficiently at
-                      ~160–165% CPU while sustaining ~1.6k RPS.
-                    </p>
-                    <p>
                       <GatewayNameLabel name="cosmo" /> sits around ~185–190% CPU
                       at ~680–690 RPS, while
                       <GatewayNameLabel name="apollo-router" /> sits around
@@ -537,7 +521,6 @@ export default function App() {
             >
               <CPUChart test={test} gateway="apollo-router" showLeftYAxis />
               <CPUChart test={test} gateway="cosmo" />
-              <CPUChart test={test} gateway="grafbase" />
               <CPUChart test={test} gateway="hive-router" showRightYAxis />
             </MetricChart>
 
@@ -568,9 +551,7 @@ export default function App() {
                     </p>
 
                     <p>
-                      <GatewayNameLabel name="grafbase" /> is also lean at
-                      {" "}<strong>~150–160 MB</strong> max.
-                      {" "}<GatewayNameLabel name="cosmo" /> peaks around
+                      <GatewayNameLabel name="cosmo" /> peaks around
                       {" "}<strong>~370 MB</strong>, while
                       {" "}<GatewayNameLabel name="apollo-router" /> grows to
                       <strong>~750 MB</strong>.
@@ -583,11 +564,6 @@ export default function App() {
                       steady-state footprint (<strong>~49 MB</strong>) with an
                       almost ruler-flat line, indicating tight allocation
                       control and no drift/leak behavior.
-                    </p>
-                    <p>
-                      <GatewayNameLabel name="grafbase" /> stabilizes around ~70–75
-                      MB, with a steady curve—efficient, and close to Hive's
-                      footprint at this load.
                     </p>
                     <p>
                       <GatewayNameLabel name="cosmo" /> sits higher at ~110–120 MB,
@@ -605,7 +581,6 @@ export default function App() {
             >
               <MemChart test={test} gateway="apollo-router" showLeftYAxis />
               <MemChart test={test} gateway="cosmo" />
-              <MemChart test={test} gateway="grafbase" />
               <MemChart test={test} gateway="hive-router" showRightYAxis />
             </MetricChart>
 
@@ -632,10 +607,9 @@ export default function App() {
                       their performance ceiling.
                     </p>
                     <p>
-                      <GatewayNameLabel name="hive-router" /> and
-                      {" "}<GatewayNameLabel name="grafbase" /> maintained a
+                      <GatewayNameLabel name="hive-router" /> maintained a
                       {" "}<strong>100% success rate</strong> throughout the entire
-                      {" "}test, even when fully saturated. They handled overload by
+                      {" "}test, even when fully saturated. It handled overload by
                       {" "}increasing latency, but never dropped a request.
                     </p>
 
@@ -662,8 +636,7 @@ export default function App() {
                       All lines sit flat at 100%, indicating stable operation
                       with no dropped requests. At this traffic level,{" "}
                       <GatewayNameLabel name="hive-router" />,{" "}
-                      <GatewayNameLabel name="cosmo" />,{" "}
-                      <GatewayNameLabel name="grafbase" />, and{" "}
+                      <GatewayNameLabel name="cosmo" />, and{" "}
                       <GatewayNameLabel name="apollo-router" /> each maintain a perfect
                       success rate end-to-end. Reliability isn't the
                       differentiator here - everyone passes.
@@ -674,7 +647,6 @@ export default function App() {
             >
               <SuccessChart test={test} gateway="apollo-router" showLeftYAxis />
               <SuccessChart test={test} gateway="cosmo" />
-              <SuccessChart test={test} gateway="grafbase" />
               <SuccessChart test={test} gateway="hive-router" showRightYAxis />
             </MetricChart>
           </div>

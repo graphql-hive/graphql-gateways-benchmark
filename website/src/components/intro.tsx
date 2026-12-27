@@ -90,16 +90,6 @@ export function StressTestIntro(props: {
           mem: 372,
           reliability: 100.0,
         },
-        grafbase: {
-          version: "v0.49.0",
-          website: "https://github.com/grafbase/grafbase",
-          rps: 1554.2,
-          p95: 339.2,
-          p99_9: 896.47,
-          cpu: 173.0,
-          mem: 156,
-          reliability: 100.0,
-        },
         "apollo-router": {
           version: "v2.6.0",
           website: "https://github.com/apollographql/router",
@@ -159,16 +149,6 @@ export function ConstantTestIntro(props: {
           p99_9: 359.66,
           cpu: 187,
           mem: 117,
-          reliability: 100,
-        },
-        grafbase: {
-          version: "v0.49.0",
-          website: "https://github.com/grafbase/grafbase",
-          rps: 1624.1,
-          p95: 53.4,
-          p99_9: 395.73,
-          cpu: 165.0,
-          mem: 75,
           reliability: 100,
         },
         "apollo-router": {
