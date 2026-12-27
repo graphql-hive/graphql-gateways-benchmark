@@ -116,6 +116,7 @@ jobs:
             gateways/${{ inputs.gateway }}/runs.json
             gateways/${{ inputs.gateway }}/runs/
             gateways/${{ inputs.gateway }}/version.txt
+            gateways/${{ inputs.gateway }}/machine.json
             gateways/${{ inputs.gateway }}/error_responses.jsonl
             gateways/${{ inputs.gateway }}/k6_planning_summary.json
             gateways/${{ inputs.gateway }}/k6_planning_summary.txt

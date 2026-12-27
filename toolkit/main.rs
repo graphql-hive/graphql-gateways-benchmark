@@ -1,7 +1,16 @@
+mod machine;
+mod monitor;
+mod usage;
+
+use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sonic_rs::{JsonContainerTrait, JsonValueTrait};
+
+use machine::Machine;
+use usage::{Bottleneck, Usage};
 
 #[derive(Serialize, Deserialize)]
 struct Stats {
@@ -17,6 +26,11 @@ struct Stats {
     count: i64,
     rps: f64,
     success_rate: f64,
+    // Missing in files written before these were added.
+    #[serde(default)]
+    usage: Option<Usage>,
+    #[serde(default)]
+    bottleneck: Option<Bottleneck>,
 }
 
 /// Latency percentiles in ms. Every value is NaN (`null` in the stats file)
@@ -88,7 +102,18 @@ fn main() {
     let args: Vec<String> = env::args().collect();
 
     if &args[1] == "report" {
-        report(&args[2]);
+        report(&args[2], args.get(3).map(|s| s.as_str()));
+    } else if &args[1] == "monitor" {
+        exit_on_error(monitor::run(&args[2..]));
+    } else if &args[1] == "machine" {
+        exit_on_error(machine::run(&args[2..]));
+    } else if &args[1] == "usage" {
+        usage::print(
+            usage::read(Path::new(&args[2])).as_ref(),
+            args.get(3)
+                .and_then(|path| Machine::read(Path::new(path)))
+                .as_ref(),
+        );
     } else if &args[1] == "aggregate" {
         aggregate(&args[2]);
     } else if &args[1] == "summary" {
@@ -103,13 +128,62 @@ fn main() {
             PlanningScenario::from_arg(args.get(3)),
         );
     } else {
-        eprintln!("Usage: cargo run -p toolkit report <run-dir>");
+        eprintln!("Usage: cargo run -p toolkit monitor --gateway-pgid <pgid> --subgraphs-pid <pid> --k6-pid <pid> --dir <run-dir> [--k6-api <host:port>] [--gateway-cpus <list>] [--subgraphs-cpus <list>] [--k6-cpus <list>]");
+        eprintln!("Usage: cargo run -p toolkit machine <machine.json> [--gateway-cpus <list>] [--subgraphs-cpus <list>] [--k6-cpus <list>]");
+        eprintln!("Usage: cargo run -p toolkit usage <run-dir> [machine.json]");
+        eprintln!("Usage: cargo run -p toolkit report <run-dir> [machine.json]");
         eprintln!("Usage: cargo run -p toolkit aggregate <gateway-dir>");
         eprintln!("Usage: cargo run -p toolkit summary");
         eprintln!("Usage: cargo run -p toolkit data");
         eprintln!("Usage: cargo run -p toolkit planning-report <gateway-dir> [default|large]");
         eprintln!("Usage: cargo run -p toolkit planning-summary [dir] [default|large]");
     }
+}
+
+fn exit_on_error(result: Result<(), String>) {
+    if let Err(error) = result {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// Parses "--name value" pairs.
+fn parse_flags(args: &[String]) -> Result<HashMap<String, String>, String> {
+    args.chunks(2)
+        .map(|pair| match pair {
+            [name, value] if name.starts_with("--") => {
+                Ok((name[2..].to_string(), value.to_string()))
+            }
+            _ => Err(format!("expected --name value, got: {}", pair.join(" "))),
+        })
+        .collect()
+}
+
+/// The CPU sets of the gateway, the subgraphs and k6.
+fn role_cpus(flags: &HashMap<String, String>) -> Result<[Vec<u32>; 3], String> {
+    let cpus = |name: &str| flags.get(name).map_or(Ok(Vec::new()), |v| parse_cpu_list(v));
+    Ok([
+        cpus("gateway-cpus")?,
+        cpus("subgraphs-cpus")?,
+        cpus("k6-cpus")?,
+    ])
+}
+
+/// Parses a CPU list as taskset takes it, like "0,2-3".
+fn parse_cpu_list(list: &str) -> Result<Vec<u32>, String> {
+    let cpu = |s: &str| {
+        s.trim()
+            .parse::<u32>()
+            .map_err(|_| format!("not a CPU list: {list}"))
+    };
+    let mut cpus = Vec::new();
+    for part in list.split(',').filter(|part| !part.trim().is_empty()) {
+        match part.split_once('-') {
+            Some((first, last)) => cpus.extend(cpu(first)?..=cpu(last)?),
+            None => cpus.push(cpu(part)?),
+        }
+    }
+    Ok(cpus)
 }
 
 /// Files of the median run that are copied to the gateway directory.
@@ -133,6 +207,8 @@ struct RunSummary {
     cpu_max: f64,
     mem_max: i64,
     success_rate: f64,
+    usage: Option<Usage>,
+    bottleneck: Option<Bottleneck>,
 }
 
 /// All measured runs of one gateway (runs.json).
@@ -187,6 +263,8 @@ fn aggregate(gateway_dir: &str) {
             cpu_max: stats.cpu_max,
             mem_max: stats.mem_max,
             success_rate: stats.success_rate,
+            usage: stats.usage,
+            bottleneck: stats.bottleneck,
         });
     }
     if runs.is_empty() {
@@ -227,18 +305,19 @@ fn aggregate(gateway_dir: &str) {
         }
     }
 
-    println!("| Run | RPS | P95 (ms) | P99.9 (ms) | Gateway CPU (max %) | Gateway MEM (max MB) | Success Rate (%) |");
-    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    println!("| Run | RPS | P95 (ms) | P99.9 (ms) | Gateway CPU (max %) | Gateway MEM (max MB) | Success Rate (%) | Limited by |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
     for r in &runs {
         println!(
-            "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {:.2} |",
+            "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {:.2} | {} |",
             r.run,
             r.rps,
             r.p95,
             r.p99_9,
             r.cpu_max,
             r.mem_max,
-            r.success_rate * 100.0
+            r.success_rate * 100.0,
+            limited_by(&r.bottleneck)
         );
     }
     println!();
@@ -251,6 +330,9 @@ fn aggregate(gateway_dir: &str) {
         cv_pct,
         version.as_deref().unwrap_or("unknown")
     );
+    if let Some(bottleneck) = &median.bottleneck {
+        bottleneck.print();
+    }
 
     let report = RunsReport {
         measured_runs: runs.len(),
@@ -267,6 +349,10 @@ fn aggregate(gateway_dir: &str) {
         sonic_rs::to_string_pretty(&report).unwrap(),
     )
     .expect("Unable to write runs.json");
+}
+
+fn limited_by(bottleneck: &Option<Bottleneck>) -> &'static str {
+    bottleneck.as_ref().map_or("-", |b| b.limited_by.name())
 }
 
 fn data() {
@@ -337,12 +423,28 @@ fn summary() {
         }
     }
 
-    reports.sort_by(|a, b| a.1.rps.partial_cmp(&b.1.rps).unwrap());
-    reports.reverse();
+    // Highest RPS first. Gateways with failed requests go last: failing is fast.
+    reports.sort_by(|a, b| {
+        (a.1.success_rate < 1.0)
+            .cmp(&(b.1.success_rate < 1.0))
+            .then(b.1.rps.total_cmp(&a.1.rps))
+    });
 
-    println!("| Gateway | Version | RPS | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |");
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!("| Gateway | Version | RPS | Ranked | Limited by | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    let mut not_ranked = Vec::new();
     for (name, stats, runs) in reports {
+        let ranked = match &stats.bottleneck {
+            Some(Bottleneck { ranked: true, .. }) => "yes",
+            Some(Bottleneck {
+                reason: Some(reason),
+                ..
+            }) => {
+                not_ranked.push(format!("- {name}: {reason}"));
+                "no"
+            }
+            _ => "-",
+        };
         let version = runs
             .as_ref()
             .and_then(|r| r.version.as_deref())
@@ -353,10 +455,12 @@ fn summary() {
             _ => "-".to_string(),
         };
         println!(
-            "| {} | {} | {:.2} | {} | {} | {:.2} | {:.2} | {} | {:.2} | {} | {:.2} |",
+            "| {} | {} | {:.2} | {} | {} | {} | {} | {:.2} | {:.2} | {} | {:.2} | {} | {:.2} |",
             name,
             version,
             stats.rps,
+            ranked,
+            limited_by(&stats.bottleneck),
             measured_runs,
             cv,
             stats.p99_9,
@@ -367,9 +471,12 @@ fn summary() {
             stats.success_rate * 100.0
         );
     }
+    if !not_ranked.is_empty() {
+        println!("\nNot ranked:\n{}", not_ranked.join("\n"));
+    }
 }
 
-fn report(pwd: &str) {
+fn report(pwd: &str, machine: Option<&str>) {
     let mem_cpu_raw = read_file(&format!("{}/data.csv", pwd));
     let lines = mem_cpu_raw.split('\n').collect::<Vec<&str>>();
 
@@ -396,7 +503,7 @@ fn report(pwd: &str) {
         }
     }
 
-    max_mem = max_mem / 1000;
+    max_mem = max_mem / 1024;
 
     let k6_stats_raw = read_file(&format!("{}/k6_summary.json", pwd));
     let k6_stats: sonic_rs::Value =
@@ -434,6 +541,12 @@ fn report(pwd: &str) {
         .as_object()
         .unwrap();
 
+    let success_rate = success_rate.get(&"rate").unwrap().as_f64().unwrap();
+    let machine = machine.and_then(|path| Machine::read(Path::new(path)));
+    let usage = usage::read(Path::new(pwd));
+    let bottleneck = usage::classify(usage.as_ref(), machine.as_ref(), success_rate);
+    bottleneck.print();
+
     let stats = Stats {
         mem_max: max_mem,
         cpu_max: max_cpu,
@@ -446,7 +559,9 @@ fn report(pwd: &str) {
         min: http_req_duration.get(&"min").unwrap().as_f64().unwrap(),
         count: http_reqs.get(&"count").unwrap().as_i64().unwrap(),
         rps: http_reqs.get(&"rate").unwrap().as_f64().unwrap(),
-        success_rate: success_rate.get(&"rate").unwrap().as_f64().unwrap(),
+        success_rate,
+        usage,
+        bottleneck: Some(bottleneck),
     };
 
     std::fs::write(
@@ -578,6 +693,7 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
 fn planning_summary(dir: &str, scenario: PlanningScenario) {
     let prefix = env::var("SCENARIO_ARTIFACTS_PREFIX").unwrap_or_default();
     let mut reports: Vec<(String, Option<String>, PlanningStats)> = Vec::new();
+    let mut machines: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         if !entry.metadata().unwrap().is_dir() {
@@ -591,7 +707,26 @@ fn planning_summary(dir: &str, scenario: PlanningScenario) {
         let stats: PlanningStats = sonic_rs::from_str(&raw).unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
         let name = name.strip_prefix(&prefix).unwrap_or(&name).to_string();
+        if let Some(machine) = Machine::read(&entry.path().join("machine.json")) {
+            machines
+                .entry(machine.description())
+                .or_default()
+                .push(name.clone());
+        }
         reports.push((name, read_version(&entry.path()), stats));
+    }
+
+    // CI can give every gateway another machine.
+    if machines.len() > 1 {
+        println!("⚠️ These gateways ran on different CPUs, so part of the difference between them comes from the machine:");
+        println!();
+        for (machine, gateways) in &machines {
+            println!("- {}: {}", machine, gateways.join(", "));
+        }
+        println!();
+    } else if let Some(machine) = machines.keys().next() {
+        println!("All gateways ran on: {machine}.");
+        println!();
     }
 
     print_planning_tables(reports, scenario);
