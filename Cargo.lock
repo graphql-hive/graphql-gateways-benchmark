@@ -2112,6 +2112,7 @@ dependencies = [
  "lazy_static",
  "rand 0.10.1",
  "tokio",
+ "tower",
 ]
 
 [[package]]

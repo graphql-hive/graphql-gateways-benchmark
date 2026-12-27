@@ -18,6 +18,9 @@ const OTHERS_BUSY_PCT: f64 = 75.0;
 /// not measured with the CPUs it was supposed to have.
 const INTERFERENCE_PCT: f64 = 5.0;
 const LOW_MEMORY_MB: f64 = 512.0;
+/// Below this, the subgraphs executed so many requests that they were slower
+/// than for the other gateways.
+const CACHE_HITS_PCT: f64 = 99.0;
 
 /// Averages over the measured part of a run, unless the name says otherwise.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -53,6 +56,23 @@ pub struct Usage {
     pub retransmits: Option<f64>,
     pub listen_drops: Option<f64>,
     pub mem_available_min_mb: Option<f64>,
+    /// None when the subgraphs executed every request.
+    pub subgraph_cache: Option<SubgraphCache>,
+}
+
+/// What subgraphs/cache.rs counted during the run, with k6's setup.
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct SubgraphCache {
+    pub requests: u64,
+    pub hits: u64,
+    /// Requests that got another response than the same request before.
+    pub mismatches: u64,
+}
+
+impl SubgraphCache {
+    fn hits_pct(&self) -> f64 {
+        self.hits as f64 / self.requests.max(1) as f64 * 100.0
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -170,7 +190,11 @@ impl Table {
 }
 
 pub fn read(dir: &Path) -> Option<Usage> {
-    parse(&std::fs::read_to_string(dir.join("resources.csv")).ok()?)
+    let mut usage = parse(&std::fs::read_to_string(dir.join("resources.csv")).ok()?)?;
+    usage.subgraph_cache = std::fs::read_to_string(dir.join("subgraph_cache.json"))
+        .ok()
+        .and_then(|raw| sonic_rs::from_str(&raw).ok());
+    Some(usage)
 }
 
 fn parse(raw: &str) -> Option<Usage> {
@@ -201,6 +225,7 @@ fn parse(raw: &str) -> Option<Usage> {
         retransmits: table.sum("Retransmits"),
         listen_drops: table.sum("Listen_Drops"),
         mem_available_min_mb: table.min("Mem_Available_MB"),
+        subgraph_cache: None,
     })
 }
 
@@ -295,6 +320,20 @@ fn warnings(usage: &Usage) -> Vec<String> {
     if let Some(mb) = usage.mem_available_min_mb.filter(|mb| *mb < LOW_MEMORY_MB) {
         warnings.push(format!("only {mb:.0} MB of memory was left"));
     }
+    if let Some(cache) = usage.subgraph_cache.as_ref().filter(|c| c.requests > 0) {
+        let hits_pct = cache.hits_pct();
+        if hits_pct < CACHE_HITS_PCT {
+            warnings.push(format!(
+                "the subgraphs answered only {hits_pct:.0}% of the requests from memory"
+            ));
+        }
+        if cache.mismatches > 0 {
+            warnings.push(format!(
+                "{} subgraph responses changed between identical requests",
+                cache.mismatches
+            ));
+        }
+    }
     warnings
 }
 
@@ -341,6 +380,13 @@ pub fn print(usage: Option<&Usage>, machine: Option<&Machine>) {
             number(usage.open_connections, 0),
             number(usage.retransmits, 0),
             number(usage.listen_drops, 0)
+        );
+    }
+    if let Some(cache) = &usage.subgraph_cache {
+        println!(
+            "Subgraph requests: {}, {:.1}% answered from memory",
+            cache.requests,
+            cache.hits_pct()
         );
     }
 }
@@ -433,6 +479,27 @@ mod tests {
         shared.k6_cpus = vec![3];
         let b = classify(Some(&good), Some(&shared), 1.0);
         assert_eq!(b.reason.unwrap(), "the gateway shares CPUs with k6");
+    }
+
+    #[test]
+    fn warns_when_the_subgraphs_did_not_answer_from_memory() {
+        let warnings = |hits, mismatches| {
+            let mut usage = usage(99.0, 50.0, 50.0);
+            usage.subgraph_cache = Some(SubgraphCache {
+                requests: 1000,
+                hits,
+                mismatches,
+            });
+            classify(Some(&usage), Some(&machine()), 1.0).warnings
+        };
+        assert!(warnings(990, 0).is_empty());
+        assert_eq!(
+            warnings(250, 3),
+            [
+                "the subgraphs answered only 25% of the requests from memory",
+                "3 subgraph responses changed between identical requests",
+            ]
+        );
     }
 
     #[test]

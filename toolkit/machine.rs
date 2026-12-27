@@ -27,6 +27,8 @@ pub struct Machine {
     pub node: Option<String>,
     /// Commit of this repository.
     pub commit: Option<String>,
+    /// The file in profiles/ that the CPUs per role come from.
+    pub profile: Option<String>,
     /// Pinned logical CPUs. Empty when the role isn't pinned.
     pub gateway_cpus: Vec<u32>,
     pub subgraphs_cpus: Vec<u32>,
@@ -132,6 +134,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         k6: output("k6", &["version"]),
         node: output("node", &["--version"]),
         commit: output("git", &["rev-parse", "--short", "HEAD"]),
+        profile: std::env::var("BENCH_PROFILE")
+            .ok()
+            .filter(|name| !name.is_empty()),
         gateway_cpus,
         subgraphs_cpus,
         k6_cpus,

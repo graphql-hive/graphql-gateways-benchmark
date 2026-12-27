@@ -50,6 +50,7 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 - `large-graph/`: The generated ~80 subgraph ecommerce supergraph used by `mode=planning-large` (subgraph SDLs, composed supergraph, Cosmo config and queries).
 - `scripts/generate-large-graph.ts`: Generates `large-graph/`.
 - `test.sh`: Script to run the benchmark for a single gateway.
+- `profiles/`: Which CPUs each role gets on a certain machine (see [CPUs per role](#cpus-per-role)).
 - `Makefile`: Provides convenience commands to run the benchmarks.
 - `TUNING.md`: Which settings a gateway may change from its defaults, and which ones do.
 
@@ -110,15 +111,6 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
         make test-all mode=planning
         ```
 
-      CPU allocation can be overridden with `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, and
-      `GATEWAY_CPUSET` (Linux logical CPU IDs/ranges). By default, Linux detects
-      available CPU affinity and topology, then assigns whole physical cores to
-      k6 and the subgraphs and the remaining cores to the gateway. `CPU_LIMIT`
-      limits how many available logical CPUs are considered. CI uses
-      `LOAD_CORE_COUNT=1`, `SUBGRAPHS_CORE_COUNT=2`, and `GATEWAY_CORE_COUNT=1`
-      within a four-logical-CPU budget; the gateway is further restricted to
-      one logical CPU so the subgraphs and load generator have more headroom.
-
       Set `MEASURE_SECONDS` and `WARMUP_SECONDS` (both `60` by default) to change how long a run takes, and
       `BENCH_RUNS` to repeat it:
       ```bash
@@ -155,13 +147,32 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
 
 - **Planning Large Mode** (`mode=planning-large`): The planning benchmark against a generated ecommerce supergraph with ~80 subgraphs. See [Large supergraph](#large-supergraph).
 
+## CPUs per role
+
+On Linux, k6, the subgraphs and the gateway each run on their own CPUs. By default, `test.sh` reads the machine's topology, gives one physical core to k6, one to the subgraphs, and the rest to the gateway.
+
+To choose the CPUs yourself, add a file to `profiles/` and pass its name:
+
+```bash
+BENCH_PROFILE=github-hosted make test gateway=hive-router mode=constant
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `LOAD_CORE_COUNT`, `SUBGRAPHS_CORE_COUNT`, `GATEWAY_CORE_COUNT` | Physical cores for k6, the subgraphs and the gateway. If the machine has fewer, every role gets that many logical CPUs instead |
+| `GATEWAY_LOGICAL_CPUS` | Use only this many logical CPUs of the gateway's cores |
+| `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, `GATEWAY_CPUSET` | Exact logical CPUs, such as `4-7,12`. They win over the counts |
+| `CPU_LIMIT` | Consider only this many logical CPUs |
+
+All of them also work as environment variables, which win over the profile. In CI, `decide-runner.template.yaml` picks the profile together with the runner, so moving to another machine means a new file in `profiles/` and its name there.
+
 ## Repeated runs
 
 One run says little about how much the numbers move by themselves. With `BENCH_RUNS=<n>`, `constant` and `stress` do one warmup and then `n` measured runs against the same gateway process. The default is `1`; CI uses 3 for pull requests and 5 otherwise.
 
 The run with the median RPS is the result. For an even `n` it is the faster of the two middle runs, so every reported number comes from a run that happened. In `gateways/<gateway>/`:
 
-- `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt`, `stats.json` and `timestamps.txt` (start and end, in Unix seconds).
+- `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt`, `stats.json` and `subgraph_cache.json`.
 - The same files next to `runs/` are copies from the median run.
 - `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation of the RPS across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
 - `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
@@ -194,7 +205,13 @@ Pinning needs `taskset`, so runs on macOS are always `unknown`. Use them to chec
 
 And for the whole machine: `Pressure` (share of the time in which any thread waited for a CPU), `Throttled` (share of the time in which a cgroup CPU quota stopped us), `Loopback_MB_s`, `New_Connections_s`, `Open_Connections`, `Retransmits`, `Listen_Drops` and `Mem_Available_MB`. macOS only has `CPU` and `RSS_KB`.
 
-The averages are in `stats.json`. In CI, every gateway can get another machine, so the report also lists the CPU each one ran on. If they differ, part of the difference between two gateways comes from the machine.
+The averages are in `stats.json`, and the CI report draws the most important columns over time. In CI, every gateway can get another machine, so the report also lists the CPU each one ran on. If they differ, part of the difference between two gateways comes from the machine.
+
+### Keeping the subgraphs and k6 out of the way
+
+- **The subgraphs answer repeated requests from memory** in `constant` and `stress`. They return the same bytes for the same request anyway, and executing them takes more than twice the CPU time that a fast gateway needs for a request. They still receive, check (`Authorization`) and answer every request over HTTP. `subgraphs/cache.rs` only reuses a response after two real executions returned the same thing, and keeps executing one in 10,000 requests to compare. `subgraph_cache.json` has the counts, and a run gets a warning if less than 99% was answered from memory. `SUBGRAPH_CACHE=0` turns it off. The planning modes never use it: there, it would make the warm requests faster than the cold ones.
+- **k6 checks the status and size of every response**, but reads only some of them: the first of every size per virtual user, everything that failed, and one in 500 of the rest. In practice, a wrong response has another size, so it gets read and counted as failed.
+- **No other service runs on the machine.** The monitor uses k6's CPUs, and the charts in the CI report are drawn afterwards, on another machine.
 
 ## Query Planning Benchmark
 

@@ -12,13 +12,16 @@ use std::{
     env::var,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex, OnceLock,
+        LazyLock, Mutex, OnceLock,
     },
     time::Instant,
 };
 use tokio::net::TcpListener;
 
+use cache::ResponseCache;
+
 mod accounts;
+mod cache;
 mod ecommerce;
 mod inventory;
 mod products;
@@ -43,6 +46,42 @@ static TRACING: AtomicBool = AtomicBool::new(false);
 static TRACE_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static TRACE: Mutex<Option<(Instant, Vec<Fetch>)>> = Mutex::new(None);
 static SUBGRAPH_DELAY_MS: OnceLock<u64> = OnceLock::new();
+
+/// On with `SUBGRAPH_CACHE=1`. test.sh sets it for the throughput tests only:
+/// the planning tests compare requests that repeat with requests that never do,
+/// so there it would make the repeated ones look faster.
+/// `SUBGRAPH_CACHE_VERIFY_EVERY=1` executes and compares every request.
+static CACHE: LazyLock<Option<ResponseCache>> = LazyLock::new(|| {
+    let verify_every = var("SUBGRAPH_CACHE_VERIFY_EVERY")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(10_000);
+    (var("SUBGRAPH_CACHE").as_deref() == Ok("1")).then(|| ResponseCache::new(verify_every))
+});
+
+async fn cache_reset() -> &'static str {
+    if let Some(cache) = &*CACHE {
+        cache.reset_stats();
+    }
+    "OK"
+}
+
+async fn cache_stats() -> ([(header::HeaderName, &'static str); 1], String) {
+    let stats = CACHE.as_ref().map(ResponseCache::stats);
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        stats.unwrap_or("null".to_string()),
+    )
+}
+
+async fn execute_or_reuse(req: Request, next: Next) -> Response {
+    match &*CACHE {
+        Some(cache) if req.method() == axum::http::Method::POST => {
+            cache.respond(req, |req| next.run(req)).await
+        }
+        _ => next.run(req).await,
+    }
+}
 
 async fn trace_start(Query(params): Query<HashMap<String, String>>) -> &'static str {
     let delay_ms = params
@@ -105,7 +144,7 @@ async fn delay_middleware(req: Request, next: Next) -> Response {
 
     // Health checks are GET requests; only subgraph fetches are traced.
     if !TRACING.load(Ordering::Relaxed) || req.method() != axum::http::Method::POST {
-        return next.run(req).await;
+        return execute_or_reuse(req, next).await;
     }
 
     let received = Instant::now();
@@ -114,7 +153,7 @@ async fn delay_middleware(req: Request, next: Next) -> Response {
     if trace_delay_ms != 0 {
         tokio::time::sleep(tokio::time::Duration::from_millis(trace_delay_ms)).await;
     }
-    let response = next.run(req).await;
+    let response = execute_or_reuse(req, next).await;
     let finished = Instant::now();
 
     if let Some((started, fetches)) = TRACE.lock().unwrap().as_mut() {
@@ -164,7 +203,13 @@ async fn main() {
     let app = app
         .route_layer(middleware::from_fn(delay_middleware))
         .route("/_trace/start", axum::routing::post(trace_start))
-        .route("/_trace/stop", axum::routing::post(trace_stop));
+        .route("/_trace/stop", axum::routing::post(trace_stop))
+        .route("/_cache/reset", axum::routing::post(cache_reset))
+        .route("/_cache/stats", axum::routing::get(cache_stats));
+
+    if CACHE.is_some() {
+        println!("Answering repeated requests from memory");
+    }
 
     println!("Starting server on http://localhost:4200");
 

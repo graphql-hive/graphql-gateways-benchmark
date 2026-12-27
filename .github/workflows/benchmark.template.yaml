@@ -19,7 +19,8 @@ on:
       time:
         type: string
         required: true
-      cpuLimit:
+      profile:
+        description: Name of the file in profiles/ with the CPUs of each role
         type: string
         required: true
       memoryLimit:
@@ -50,18 +51,8 @@ jobs:
         uses: the-guild-org/shared-config/setup@v1
         with:
           node-version-file: .node-version
-          # `--ignore-scripts` disables ALL package install hooks, including
-          # `puppeteer`'s bundled `install.mjs` which downloads Chrome,
-          # chrome-headless-shell, and Firefox in parallel and races with
-          # whichever explicit install runs after. With scripts disabled we
-          # then drive the Chrome install + patch-package ourselves below,
-          # serially and with full log visibility.
+          # The install scripts would download Chrome, which nothing here uses.
           install-command: npm install --ignore-scripts
-
-      - name: install chrome and apply patches
-        run: |
-          ./scripts/install-chrome.sh
-          npx patch-package
 
       # Built once by build.template.yaml: subgraphs, toolkit and Apollo Router v3.
       - name: download binaries
@@ -80,9 +71,6 @@ jobs:
         env:
           SKIP_BUILD: 1
 
-      - name: Run Metrics Services
-        run: ./scripts/setup-metrics.sh
-
       - name: run benchmark (${{ inputs.time }})
         timeout-minutes: 600
         run: make test gateway=${{ inputs.gateway }} mode=${{ inputs.mode }}
@@ -91,11 +79,7 @@ jobs:
           BENCH_OVER_TIME: ${{ inputs.time }}
           BENCH_RUNS: ${{ inputs.runs }}
           MEM_LIMIT: ${{ inputs.memoryLimit }}
-          CPU_LIMIT: ${{ inputs.cpuLimit }}
-          LOAD_CORE_COUNT: 1
-          SUBGRAPHS_CORE_COUNT: 2
-          GATEWAY_CORE_COUNT: 1
-          GATEWAY_LOGICAL_CPUS: 1
+          BENCH_PROFILE: ${{ inputs.profile }}
           SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
           FORK: ${{ inputs.fork }}
           WAIT_FOR_URL: ${{ inputs.waitForUrl }}
@@ -109,7 +93,6 @@ jobs:
             gateways/${{ inputs.gateway }}/k6_summary.json
             gateways/${{ inputs.gateway }}/k6_summary.txt
             gateways/${{ inputs.gateway }}/gateway_log.txt
-            gateways/${{ inputs.gateway }}/*.png
             gateways/${{ inputs.gateway }}/data.csv
             gateways/${{ inputs.gateway }}/resources.csv
             gateways/${{ inputs.gateway }}/stats.json

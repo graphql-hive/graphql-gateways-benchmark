@@ -20,7 +20,7 @@ jobs:
         name: set up env
         with:
           node-version-file: .node-version
-          # See benchmark.template.yaml for why we skip install scripts.
+          # The install scripts would download Chrome, which nothing here uses.
           install-command: npm install --ignore-scripts
 
       - name: apply patches

@@ -3,12 +3,16 @@ on:
     outputs:
       runner:
         value: ${{ jobs.setup.outputs.runner }}
+      profile:
+        description: Name of the file in profiles/ that belongs to the runner
+        value: ${{ jobs.setup.outputs.profile }}
 
 jobs:
   setup:
     runs-on: ubuntu-24.04
     outputs:
       runner: ${{ steps.step1.outputs.runner }}
+      profile: ${{ steps.step1.outputs.profile }}
     name: setup
     steps:
       - name: decide on runner
@@ -17,7 +21,9 @@ jobs:
           if [ ${{ github.event_name }} == 'pull_request' ]; then
             echo "using GitHub Actions default runner"
             echo "runner=ubuntu-22.04" >> $GITHUB_OUTPUT
+            echo "profile=github-hosted" >> $GITHUB_OUTPUT
           else
             echo "using stable runner: 'benchmark-runner-1'"
             echo 'runner=benchmark-runner-1' >> $GITHUB_OUTPUT
+            echo 'profile=benchmark-runner-1' >> $GITHUB_OUTPUT
           fi

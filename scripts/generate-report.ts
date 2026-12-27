@@ -86,6 +86,8 @@ type Usage = {
   new_connections_s: number | null;
   retransmits: number | null;
   listen_drops: number | null;
+  // What subgraphs/cache.rs counted. Null if it was off.
+  subgraph_cache?: { requests: number; hits: number } | null;
 };
 
 // Written by `toolkit machine`.
@@ -96,6 +98,7 @@ type Machine = {
   logical_cpus: number | null;
   physical_cores: number | null;
   k6: string | null;
+  profile?: string | null;
   gateway_cpus: number[];
   subgraphs_cpus: number[];
   k6_cpus: number[];
@@ -200,6 +203,99 @@ function readOptionalJson<T>(filePath: string): T | null {
     : null;
 }
 
+function readCsv(filePath: string): Array<Record<string, string>> {
+  if (!existsSync(filePath)) {
+    return [];
+  }
+  const [header, ...lines] = readFileSync(filePath, "utf8").trim().split("\n");
+  const names = header.split(",");
+  return lines.map((line) => {
+    const values = line.split(",");
+    return Object.fromEntries(names.map((name, i) => [name, values[i] ?? ""]));
+  });
+}
+
+async function renderSvg(spec: vl.TopLevelSpec) {
+  const view = new v.View(v.parse(vl.compile(spec).spec), { renderer: "none" });
+  return view.toSVG();
+}
+
+// How the median run went, second by second.
+function runChartSpec(directory: string): vl.TopLevelSpec | null {
+  const load = readCsv(join(directory, "data.csv"));
+  const resources = readCsv(join(directory, "resources.csv"));
+  if (load.length === 0 || resources.length === 0) {
+    return null;
+  }
+
+  const points = (
+    rows: Array<Record<string, string>>,
+    column: string,
+    name: string,
+    scale = 1
+  ) =>
+    rows
+      .filter((row) => row[column])
+      .map((row) => ({
+        seconds: Number(row.Seconds),
+        name,
+        value: Number(row[column]) * scale,
+      }));
+  const lines = (title: string, values: ReturnType<typeof points>) => ({
+    width: 600,
+    height: 120,
+    data: { values },
+    mark: { type: "line" as const },
+    encoding: {
+      x: {
+        field: "seconds",
+        type: "quantitative" as const,
+        title: "Seconds",
+      },
+      y: { field: "value", type: "quantitative" as const, title },
+      color: { field: "name", type: "nominal" as const, title: null },
+    },
+  });
+
+  return {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    background: "white",
+    resolve: { scale: { color: "independent" } },
+    vconcat: [
+      lines("Requests/s", points(load, "RPS", "requests/s")),
+      lines("Duration (ms)", points(load, "P95_ms", "p95")),
+      lines("CPUs busy (%)", [
+        ...points(resources, "Gateway_Busy", "gateway"),
+        ...points(resources, "Subgraphs_Busy", "subgraphs"),
+        ...points(resources, "K6_Busy", "k6"),
+      ]),
+      lines(
+        "Gateway memory (MB)",
+        points(resources, "Gateway_RSS_KB", "memory", 1 / 1024)
+      ),
+    ],
+  };
+}
+
+async function uploadRunChart(name: string, directory: string) {
+  // A missing chart is no reason to lose the report.
+  try {
+    const spec = runChartSpec(directory);
+    if (!spec) {
+      return null;
+    }
+    const filePath = join(directory, "report.svg");
+    writeFileSync(filePath, await renderSvg(spec));
+    return await uploadImageToCloudflare(
+      `${GITHUB_RUN_ID}-${name}-report.svg`,
+      filePath
+    );
+  } catch (error) {
+    console.error(`Unable to draw the chart of ${name}:`, error);
+    return null;
+  }
+}
+
 function formatSummary(title: string, content: string) {
   return `<details>
   <summary>${title}</summary>
@@ -246,47 +342,18 @@ async function generateReport(artifactsRootPath: string) {
 
       const txtSummaryFilePath = join(fullPath, "./k6_summary.txt");
 
-      let overviewImageUrl: string | null = "";
-      let httpImageUrl: string | null = "";
-      /* let containersImageUrl: string | null = ""; */
-
-      if (!CF_IMAGES_LINK || !CF_IMAGES_TOKEN) {
-        console.warn(
-          `Could not find CF_IMAGES_LINK or CF_IMAGES_TOKEN in env! Skipping...`
-        );
-      } else {
-        const overviewImageFilePath = join(fullPath, "./overview.png");
-        const httpImageFilePath = join(fullPath, "./http.png");
-        /* const containersFilePath = join(fullPath, "./containers.png"); */
-
-        [overviewImageUrl, httpImageUrl, /* containersImageUrl */] =
-          await Promise.all([
-            uploadImageToCloudflare(
-              `${GITHUB_RUN_ID}-overview.png`,
-              overviewImageFilePath
-            ),
-            uploadImageToCloudflare(
-              `${GITHUB_RUN_ID}-http.png`,
-              httpImageFilePath
-            ),
-            /* uploadImageToCloudflare(
-              `${GITHUB_RUN_ID}-http.png`,
-              containersFilePath
-            ), */
-          ]);
-      }
+      const name = dirName.replace(process.env.SCENARIO_ARTIFACTS_PREFIX!, "");
+      const chartUrl = await uploadRunChart(name, fullPath);
 
       const jsonSummary = JSON.parse(readFileSync(jsonSummaryFilePath, "utf8"));
 
       return {
-        name: dirName.replace(process.env.SCENARIO_ARTIFACTS_PREFIX!, ""),
+        name,
         path: fullPath,
         jsonSummary,
         txtSummary: readFileSync(txtSummaryFilePath, "utf8"),
         rps: Math.floor(jsonSummary.metrics.http_reqs.values.rate),
-        overviewImageUrl,
-        httpImageUrl,
-        /* containersImageUrl, */
+        chartUrl,
         vus: jsonSummary.vus,
         duration: jsonSummary.duration,
         runs: readOptionalJson<RunsReport>(join(fullPath, "./runs.json")),
@@ -345,10 +412,7 @@ async function generateReport(artifactsRootPath: string) {
     },
   };
 
-  const vegaSpec = vl.compile(vega).spec;
-  const view = new v.View(v.parse(vegaSpec), { renderer: "none" });
-  const svg = await view.toSVG();
-  writeFileSync("report.svg", svg);
+  writeFileSync("report.svg", await renderSvg(vega));
 
   const reportChartUrl = await uploadImageToCloudflare(
     `${GITHUB_RUN_ID}-report.svg`,
@@ -535,6 +599,14 @@ async function generateReport(artifactsRootPath: string) {
               connections: formatNumber(usage?.new_connections_s, 1),
               retransmits: formatNumber(usage?.retransmits),
               drops: formatNumber(usage?.listen_drops),
+              cached: usage?.subgraph_cache
+                ? formatNumber(
+                    (usage.subgraph_cache.hits /
+                      Math.max(usage.subgraph_cache.requests, 1)) *
+                      100,
+                    1
+                  )
+                : "-",
             };
           }),
           {
@@ -548,11 +620,18 @@ async function generateReport(artifactsRootPath: string) {
               { name: "New connections/s", align: "center" },
               { name: "TCP retransmits", align: "center" },
               { name: "Dropped connections", align: "center" },
+              { name: "Subgraph answers from memory (%)", align: "center" },
             ],
           }
         ),
         NEWLINE,
-        validReportsData[0].machine?.k6 ?? "",
+        [
+          validReportsData[0].machine?.k6,
+          validReportsData[0].machine?.profile &&
+            `CPUs per role: profiles/${validReportsData[0].machine.profile}.env`,
+        ]
+          .filter(Boolean)
+          .join(", "),
         NEWLINE,
       ].join("\n")
     ),
@@ -601,24 +680,14 @@ async function generateReport(artifactsRootPath: string) {
             info.txtSummary,
             "```",
             NEWLINE,
-            "**Performance Overview**",
-            NEWLINE,
-            info.overviewImageUrl
-              ? `<img src="${info.overviewImageUrl}" alt="Performance Overview" />`
-              : "**no-image-available**",
-            NEWLINE,
-/*             "**Subgraphs Overview**",
-            NEWLINE,
-            info.containersImageUrl
-              ? `<img src="${info.containersImageUrl}" alt="Subgraphs Overview" />`
-              : "**no-image-available**", */
-            NEWLINE,
-            "**HTTP Overview**",
-            NEWLINE,
-            info.httpImageUrl
-              ? `<img src="${info.httpImageUrl}" alt="HTTP Overview" />`
-              : "**no-image-available**",
-            NEWLINE,
+            ...(info.chartUrl
+              ? [
+                  "**Over time** (median run)",
+                  NEWLINE,
+                  `<img src="${info.chartUrl}" alt="Requests, duration, CPU and memory over time" />`,
+                  NEWLINE,
+                ]
+              : []),
           ].join("\n")
         )
       )

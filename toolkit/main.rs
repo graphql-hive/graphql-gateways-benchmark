@@ -194,7 +194,7 @@ const RUN_FILES: [&str; 7] = [
     "k6_summary.txt",
     "stats.json",
     "error_responses.jsonl",
-    "timestamps.txt",
+    "subgraph_cache.json",
 ];
 
 /// One measured run, as listed in runs.json.

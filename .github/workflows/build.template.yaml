@@ -23,8 +23,8 @@ jobs:
         run: cargo build --release -p subgraphs -p toolkit
 
       # Also reads this machine's /proc, which macOS doesn't have.
-      - name: test toolkit
-        run: cargo test --release -p toolkit
+      - name: test toolkit and subgraphs
+        run: cargo test --release -p toolkit -p subgraphs
 
       - name: build Apollo Router v3
         run: |
