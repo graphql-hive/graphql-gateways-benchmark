@@ -1,4 +1,5 @@
 import http from "k6/http";
+import encoding from "k6/encoding";
 import { check } from "k6";
 import { Rate } from "k6/metrics";
 import { textSummary } from "https://jslib.k6.io/k6-summary/0.0.1/index.js";
@@ -65,8 +66,15 @@ export function handleSummary(data) {
 }
 
 let printIdentifiersMap = {};
-let runIdentifiersMap = {};
 let requestId = 0;
+
+// Looking into every response (~87 KB) would make k6 the bottleneck. Instead,
+// its status and size are checked, and it is only read if this VU has not seen
+// a correct response of that size yet, or if it is the VU's turn for a sample.
+// A wrong response has another size, so in practice every one of them is read.
+const readEvery = 500;
+const correctSizes = new Set();
+let responses = 0;
 
 function printOnce(identifier, ...args) {
   if (printIdentifiersMap[identifier]) {
@@ -75,16 +83,6 @@ function printOnce(identifier, ...args) {
 
   console.log(...args);
   printIdentifiersMap[identifier] = true;
-}
-
-// Runs the check until it passes once in this VU. A gateway that keeps sending
-// wrong responses keeps failing, and a correct one pays for the check once.
-function runUntilPassed(identifier, cb) {
-  if (!runIdentifiersMap[identifier]) {
-    runIdentifiersMap[identifier] = cb();
-  }
-
-  return runIdentifiersMap[identifier];
 }
 
 const graphqlRequest = {
@@ -152,6 +150,8 @@ const graphqlRequest = {
     headers: {
       "Content-Type": "application/json",
     },
+    // An ArrayBuffer. Turning every response into a string is expensive.
+    responseType: "binary",
   },
 };
 
@@ -180,46 +180,32 @@ function sendGraphQLRequest() {
   return res;
 }
 
+function readBody(res) {
+  return res.body
+    ? encoding.b64decode(encoding.b64encode(res.body), "std", "s")
+    : "";
+}
+
 function makeGraphQLRequest() {
   const res = sendGraphQLRequest();
-  const ok = check(res, {
+  const size = res.body ? res.body.byteLength : 0;
+  responses++;
+
+  let ok = check(res, {
     "response code was 200": (res) => res.status == 200,
-    "no graphql errors": (resp) => {
-      let has_errors = !!resp.body && resp.body.includes(`"errors"`);
-      if (has_errors && __ENV.PRINT_ONCE) {
-        printOnce(
-          "graphql_errors",
-          `‼️ Got GraphQL errors, here's a sample:`,
-          res.json.errors
-        );
-      }
-
-      return !has_errors;
-    },
-    "valid response structure": (resp) => {
-      return runUntilPassed("valid response structure", () => {
-        let json;
-        try {
-          json = resp.json();
-        } catch {
-          // No body, or not JSON. Throwing here would skip successRate below.
-          return false;
-        }
-
-        let isValid = checkResponseStructure(json);
-
-        if (!isValid && __ENV.PRINT_ONCE) {
-          printOnce(
-            "response_strcuture",
-            `‼️ Got invalid structure, here's a sample:`,
-            res.body
-          );
-        }
-
-        return isValid;
-      });
-    },
   });
+
+  let body = null;
+  if (!ok || !correctSizes.has(size) || responses % readEvery === 0) {
+    body = readBody(res);
+    const bodyIsCorrect = checkBody(body);
+    ok = ok && bodyIsCorrect;
+    if (ok) {
+      correctSizes.add(size);
+    } else {
+      correctSizes.delete(size);
+    }
+  }
 
   successRate.add(ok);
 
@@ -232,10 +218,48 @@ function makeGraphQLRequest() {
           iteration: __ITER,
           status: res.status,
           error: res.error,
-          body: (res.body || "").slice(0, maxErrorBodyLength),
+          body: body.slice(0, maxErrorBodyLength),
         })
     );
   }
+}
+
+function checkBody(body) {
+  return check(body, {
+    "no graphql errors": (body) => {
+      const hasErrors = body.includes(`"errors"`);
+      if (hasErrors && __ENV.PRINT_ONCE) {
+        printOnce(
+          "graphql_errors",
+          `‼️ Got GraphQL errors, here's a sample:`,
+          body
+        );
+      }
+
+      return !hasErrors;
+    },
+    "valid response structure": (body) => {
+      let json;
+      try {
+        json = JSON.parse(body);
+      } catch {
+        // No body, or not JSON. Throwing here would skip successRate.
+        return false;
+      }
+
+      const isValid = checkResponseStructure(json);
+
+      if (!isValid && __ENV.PRINT_ONCE) {
+        printOnce(
+          "response_strcuture",
+          `‼️ Got invalid structure, here's a sample:`,
+          body
+        );
+      }
+
+      return isValid;
+    },
+  });
 }
 
 function checkResponseStructure(x) {

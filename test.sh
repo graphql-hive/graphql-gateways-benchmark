@@ -3,10 +3,15 @@ set -Eeuo pipefail
 
 # Usage: ./test.sh <gateway_name> <constant|stress|planning|planning-large>
 # Optional env:
+#   BENCH_PROFILE=<name>   # read the CPU settings below from profiles/<name>.env;
+#                          # settings that are also in the environment win
 #   GATEWAY_CPUSET="4-15"  # logical CPUs for the gateway
 #   SUBGRAPHS_CPUSET="2-3" # logical CPUs for the subgraphs
 #   LOAD_CPUSET="0-1"      # logical CPUs for k6
 #   CPU_LIMIT=16           # maximum logical CPUs to allocate
+#   LOAD_CORE_COUNT=1, SUBGRAPHS_CORE_COUNT=1, GATEWAY_CORE_COUNT=1
+#                          # physical cores per role, for roles without a CPUSET
+#   GATEWAY_LOGICAL_CPUS=1 # use only this many logical CPUs of the gateway's cores
 #   WAIT_FOR_URL="http://127.0.0.1:4000/health"  # healthcheck URL
 #   WARMUP_SECONDS=60           # one warmup before the measured runs, discarded
 #   MEASURE_SECONDS=60          # duration of each measured run in constant mode
@@ -14,11 +19,14 @@ set -Eeuo pipefail
 #   BENCH_RUNS=1                # constant and stress: measured runs; the median by RPS is reported
 #   PLANNING_ITERATIONS=1000    # planning modes: measured iterations per query tier
 #                               # (default: 1000, or 200 for planning-large)
+#   SUBGRAPH_CACHE=0            # constant and stress: execute every subgraph request
+#                               # instead of answering repeated ones from memory
 #   SKIP_BUILD=1                # use prebuilt target/release/{subgraphs,toolkit}
 #
 # Output of constant and stress, in gateways/<gateway_name>/:
-#   runs/<n>/   data.csv, resources.csv, k6_summary.*, stats.json, timestamps.txt
-#               and, if requests failed, error_responses.jsonl, for every run
+#   runs/<n>/   data.csv, resources.csv, k6_summary.*, stats.json,
+#               subgraph_cache.json and, if requests failed,
+#               error_responses.jsonl, for every run
 #   the same files, copied from the median run
 #   runs.json   gateway version, median, best and worst RPS, and CV across the runs
 #   machine.json  CPU, kernel, tool versions and the CPUs each role was pinned to
@@ -46,6 +54,24 @@ LOAD_MODE="$2"
 GATEWAY_DIR="$SCRIPT_DIR/gateways/$GATEWAY_NAME"
 [[ -d "$GATEWAY_DIR" ]] || { echo "Error: Gateway '$GATEWAY_NAME' not found at '$GATEWAY_DIR'."; exit 1; }
 [[ -x "$GATEWAY_DIR/run.sh" ]] || { echo "Error: '$GATEWAY_DIR/run.sh' missing or not executable. It should 'exec' the binary."; exit 1; }
+
+if [[ -n "${BENCH_PROFILE:-}" ]]; then
+  PROFILE_FILE="$SCRIPT_DIR/profiles/$BENCH_PROFILE.env"
+  if [[ ! -f "$PROFILE_FILE" ]]; then
+    echo "Error: '$PROFILE_FILE' not found. Profiles: $(cd "$SCRIPT_DIR/profiles" && ls | sed 's/\.env$//' | xargs)" >&2
+    exit 1
+  fi
+  while IFS='=' read -r name value; do
+    case "$name" in
+      '' | '#'*) ;;
+      LOAD_CPUSET | SUBGRAPHS_CPUSET | GATEWAY_CPUSET | CPU_LIMIT | \
+      LOAD_CORE_COUNT | SUBGRAPHS_CORE_COUNT | GATEWAY_CORE_COUNT | GATEWAY_LOGICAL_CPUS)
+        [[ -n "${!name:-}" ]] || printf -v "$name" '%s' "$value"
+        ;;
+      *) echo "Error: unknown setting '$name' in '$PROFILE_FILE'." >&2; exit 1 ;;
+    esac
+  done < "$PROFILE_FILE"
+fi
 
 # planning-large is the planning benchmark pointed at the generated ecommerce
 # supergraph (~80 subgraphs, see scripts/generate-large-graph.ts). Gateways
@@ -79,6 +105,16 @@ if ! [[ "$BENCH_RUNS" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 K6_API_ADDR="127.0.0.1:6565"
+# k6 allocates every response (~87 KB). Collecting that garbage less often makes
+# a request about a quarter cheaper for k6, for more memory.
+K6_LOAD=(env GOGC=400 GOMEMLIMIT=4GiB k6 run)
+
+# The planning modes compare requests that repeat with requests that never do,
+# so there every subgraph request has to be executed.
+SUBGRAPH_CACHE="${SUBGRAPH_CACHE:-1}"
+if [[ "$LOAD_MODE" == "planning" ]]; then
+  SUBGRAPH_CACHE=0
+fi
 
 # Check for required commands
 HAS_SETSID=false
@@ -231,17 +267,20 @@ if [[ -n "${LOAD_CORE_COUNT:-}${SUBGRAPHS_CORE_COUNT:-}${GATEWAY_CORE_COUNT:-}" 
       fi
     elif ((${#AVAILABLE_CPUS[@]} >= requested_core_count)); then
       echo "WARN: Requested role core groups are unavailable; assigning disjoint logical CPUs instead." >&2
+      # Ordered by physical core, so that the last role is the least likely to
+      # share its core with another one.
+      IFS=' ' read -ra cpus_by_core <<< "${CORE_CPU_LISTS[*]//,/ }"
       cpu_index=0
       for ((i = 0; i < load_core_count; i++)); do
-        default_load+="${default_load:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        default_load+="${default_load:+,}${cpus_by_core[$cpu_index]}"
         cpu_index=$((cpu_index + 1))
       done
       for ((i = 0; i < subgraphs_core_count; i++)); do
-        default_subgraphs+="${default_subgraphs:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        default_subgraphs+="${default_subgraphs:+,}${cpus_by_core[$cpu_index]}"
         cpu_index=$((cpu_index + 1))
       done
       for ((i = 0; i < gateway_core_count; i++)); do
-        default_gateway+="${default_gateway:+,}${AVAILABLE_CPUS[$cpu_index]}"
+        default_gateway+="${default_gateway:+,}${cpus_by_core[$cpu_index]}"
         cpu_index=$((cpu_index + 1))
       done
     else
@@ -405,7 +444,7 @@ else
 fi
 
 echo "Starting subgraphs ..."
-subgraphs_cmd=(env PORT=4200 "$SCRIPT_DIR/target/release/subgraphs")
+subgraphs_cmd=(env PORT=4200 SUBGRAPH_CACHE="$SUBGRAPH_CACHE" "$SCRIPT_DIR/target/release/subgraphs")
 if $HAS_TASKSET && [[ -n "$SUBGRAPHS_CPUSET" ]]; then
   subgraphs_cmd=("taskset" "-c" "$SUBGRAPHS_CPUSET" "${subgraphs_cmd[@]}")
 fi
@@ -538,16 +577,13 @@ fi
 
 # Warmup
 echo "Warmup ($WARMUP_SECONDS s) ..."
-maybe_taskset "${LOAD_CPUSET}" k6 run -e SUMMARY_PATH="$(pwd)" \
+maybe_taskset "${LOAD_CPUSET}" "${K6_LOAD[@]}" -e SUMMARY_PATH="$(pwd)" \
   -e MODE="constant" -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" -e BENCH_OVER_TIME="${WARMUP_SECONDS}s" "$SCRIPT_DIR/k6.js" >/dev/null
-
-export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
-export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
 
 # The warmup and earlier tests leave their summaries here; drop them so a
 # failing run can't be mistaken for a result.
 rm -rf runs runs.json data.csv resources.csv k6_summary.json k6_summary.txt \
-  stats.json error_responses.jsonl timestamps.txt
+  stats.json error_responses.jsonl subgraph_cache.json
 
 # The gateway and the subgraphs keep running between the measured runs.
 for ((run = 1; run <= BENCH_RUNS; run++)); do
@@ -556,14 +592,10 @@ for ((run = 1; run <= BENCH_RUNS; run++)); do
 
   echo ""
   echo "Measured run $run of $BENCH_RUNS ($LOAD_MODE) ..."
-  run_start="$(date +%s)"
+  curl -fsS -X POST http://127.0.0.1:4200/_cache/reset >/dev/null
 
   # Run k6 in the background so its CPU and RSS can be sampled.
-  load_cmd=(k6 run)
-  if [[ "${CI:-}" == "true" ]]; then
-    load_cmd+=(--out=experimental-prometheus-rw)
-  fi
-  load_cmd+=(--address "$K6_API_ADDR" \
+  load_cmd=("${K6_LOAD[@]}" --address "$K6_API_ADDR" \
     --log-output "file=$RUN_DIR/k6_console.log" --log-format raw \
     -e SUMMARY_PATH="$RUN_DIR" -e MODE="$LOAD_MODE" \
     -e BENCH_GATEWAY_PID="$GATEWAY_LEADER_PID" \
@@ -580,6 +612,8 @@ for ((run = 1; run <= BENCH_RUNS; run++)); do
   wait "$K6_PID" || load_exit=$?
   stop_monitor
 
+  curl -fsS http://127.0.0.1:4200/_cache/stats > "$RUN_DIR/subgraph_cache.json"
+
   collect_k6_log "$RUN_DIR"
   "$TOOLKIT" usage "$RUN_DIR" "$MACHINE_FILE"
   if (( load_exit != 0 )); then
@@ -587,7 +621,6 @@ for ((run = 1; run <= BENCH_RUNS; run++)); do
   fi
 
   sleep 2
-  echo "$run_start $(date +%s)" > "$RUN_DIR/timestamps.txt"
   "$TOOLKIT" report "$RUN_DIR" "$MACHINE_FILE"
 done
 
@@ -595,21 +628,5 @@ echo ""
 echo "Summary:"
 # Copies the median run's files here and writes runs.json.
 "$TOOLKIT" aggregate "$GATEWAY_DIR"
-
-# If CI
-if [[ "${CI:-}" == "true" ]]; then
-  # Screenshots show the median run, like the rest of the report.
-  read -r START_TIME END_TIME < timestamps.txt
-
-  rm -rf $GATEWAY_DIR/overview.png || echo ""
-  if ! npx --quiet capture-website-cli "http://localhost:3000/d/01npcT44k/k6?orgId=1&from=${START_TIME}000&to=${END_TIME}000&kiosk" --output $GATEWAY_DIR/overview.png --width 1200 --height 950 --wait-for-network-idle --delay 2; then
-    echo "WARN: Failed to capture overview.png; continuing benchmark without screenshots." >&2
-  fi
-
-  rm -rf $GATEWAY_DIR/http.png || echo ""
-  if ! npx --quiet capture-website-cli "http://localhost:3000/d-solo/01npcT44k/k6?orgId=1&from=${START_TIME}000&to=${END_TIME}000&panelId=41" --output $GATEWAY_DIR/http.png --width 1200 --height 950 --wait-for-network-idle --delay 2; then
-    echo "WARN: Failed to capture http.png; continuing benchmark without screenshots." >&2
-  fi
-fi
 
 echo "Test for gateway '$GATEWAY_NAME' completed successfully."

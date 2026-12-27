@@ -40,7 +40,7 @@ jobs:
       runs: ${{ github.event_name == 'pull_request' && 3 || 5 }}
       scenarioName: constant-vus-over-time
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      profile: ${{ needs.decide-runner.outputs.profile }}
       fork: 1
       memoryLimit: 6gb
       mode: constant
@@ -75,7 +75,7 @@ jobs:
   #     time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
   #     scenarioName: constant-vus-subgraphs-delay
   #     runner: ${{ needs.decide-runner.outputs.runner }}
-  #     cpuLimit: 3
+  #     profile: ${{ needs.decide-runner.outputs.profile }}
   #     fork: 2
   #     memoryLimit: 6gb
   #     subgraphDelay: 50
@@ -108,7 +108,7 @@ jobs:
   #     time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
   #     scenarioName: constant-vus-subgraphs-delay-resources
   #     runner: ${{ needs.decide-runner.outputs.runner }}
-  #     cpuLimit: 4
+  #     profile: ${{ needs.decide-runner.outputs.profile }}
   #     fork: 3
   #     memoryLimit: 8gb
   #     subgraphDelay: 50
@@ -146,7 +146,7 @@ jobs:
       runs: ${{ github.event_name == 'pull_request' && 3 || 5 }}
       scenarioName: ramping-vus
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      profile: ${{ needs.decide-runner.outputs.profile }}
       fork: 1
       memoryLimit: 8gb
       mode: stress
@@ -185,7 +185,7 @@ jobs:
       time: 0s
       scenarioName: query-planning
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      profile: ${{ needs.decide-runner.outputs.profile }}
       fork: 1
       memoryLimit: 6gb
       mode: planning
@@ -224,7 +224,7 @@ jobs:
       time: 0s
       scenarioName: query-planning-large
       runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
+      profile: ${{ needs.decide-runner.outputs.profile }}
       fork: 1
       memoryLimit: 6gb
       mode: planning-large
