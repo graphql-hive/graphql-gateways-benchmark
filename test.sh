@@ -8,7 +8,7 @@ set -Eeuo pipefail
 #   LOAD_CPUSET="0-1"      # logical CPUs for k6
 #   CPU_LIMIT=16           # maximum logical CPUs to allocate
 #   WAIT_FOR_URL="http://127.0.0.1:4000/health"  # healthcheck URL
-#   WARMUP_SECONDS=15           # one warmup before the measured runs, discarded
+#   WARMUP_SECONDS=60           # one warmup before the measured runs, discarded
 #   MEASURE_SECONDS=60          # duration of each measured run in constant mode
 #                               # (BENCH_OVER_TIME="60s" does the same, as a k6 duration)
 #   BENCH_RUNS=1                # constant and stress: measured runs; the median by RPS is reported
@@ -21,6 +21,7 @@ set -Eeuo pipefail
 #               and, if requests failed, error_responses.jsonl, for every run
 #   the same files, copied from the median run
 #   runs.json   gateway version, median, best and worst RPS, and CV across the runs
+#   machine.json  CPU, kernel, tool versions and the CPUs each role was pinned to
 
 command -v realpath >/dev/null || { echo "realpath required"; exit 1; }
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
@@ -65,7 +66,8 @@ if [[ "$LOAD_MODE" == "planning-large" ]]; then
 fi
 
 # Defaults
-WARMUP_SECONDS="${WARMUP_SECONDS:-15}"
+# Long enough for gateways on a JIT to compile their hot code on one CPU.
+WARMUP_SECONDS="${WARMUP_SECONDS:-60}"
 if [[ -n "${MEASURE_SECONDS:-}" ]]; then
   MEASURE_DURATION="${MEASURE_SECONDS}s"
 else
@@ -262,6 +264,9 @@ if $HAS_TASKSET; then
   [[ -n "${SUBGRAPHS_CPUSET:-}" ]] && echo "Subgraphs pinned to CPU set: $SUBGRAPHS_CPUSET"
   [[ -n "${LOAD_CPUSET:-}"    ]] && echo "Load gen pinned to CPU set: $LOAD_CPUSET"
 fi
+# Tells the toolkit which CPUs each role has. Only used when they are pinned.
+ROLE_CPUS=(--gateway-cpus "$GATEWAY_CPUSET" --subgraphs-cpus "$SUBGRAPHS_CPUSET" \
+  --k6-cpus "$LOAD_CPUSET")
 
 maybe_taskset() {
   local cpus="$1"; shift
@@ -334,25 +339,30 @@ cleanup() {
     tail -n 100 "$GATEWAY_DIR/gateway_log.txt" >&2 || true
   fi
 }
-# Usage: print_peak_resource_usage <resources.csv>
-print_peak_resource_usage() {
-  awk -F, '
-    NR > 1 {
-      if (!seen || $2 > gateway) gateway = $2
-      if (!seen || $3 > gateway_rss) gateway_rss = $3
-      if (!seen || $4 > subgraphs) subgraphs = $4
-      if (!seen || $6 > k6) k6 = $6
-      seen = 1
-    }
-    END {
-      if (seen) {
-        printf "Peak CPU usage: gateway %.2f%%, subgraphs %.2f%%, k6 %.2f%%\n", gateway, subgraphs, k6
-        printf "Peak gateway memory (RSS): %.2f MB\n", gateway_rss / 1024
-      } else {
-        print "Peak resource usage: unavailable (no resource samples)"
-      }
-    }
-  ' "$1"
+
+# Samples CPU, memory and network usage while k6 runs, until stop_monitor.
+# Usage: start_monitor <output dir> [--k6-api <host:port>]
+start_monitor() {
+  local dir="$1"; shift
+  # The process group if available, otherwise the leader's tree.
+  local gateway=(--gateway-pid "$GATEWAY_LEADER_PID")
+  if [[ -n "$GATEWAY_PGID" ]]; then
+    gateway=(--gateway-pgid "$GATEWAY_PGID")
+  fi
+  local cmd=("$TOOLKIT" monitor --dir "$dir" "${gateway[@]}" \
+    --subgraphs-pid "$SUBGRAPHS_PID" --k6-pid "$K6_PID" "$@")
+  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
+    # Keep the monitor away from the gateway's CPUs too.
+    cmd=(taskset -c "$LOAD_CPUSET" "${cmd[@]}" "${ROLE_CPUS[@]}")
+  fi
+  "${cmd[@]}" >/dev/null &
+  MONITOR_PID=$!
+}
+
+stop_monitor() {
+  kill "$MONITOR_PID" >/dev/null 2>&1 || true
+  wait "$MONITOR_PID" >/dev/null 2>&1 || true
+  MONITOR_PID=""
 }
 
 # k6.js logs a capped sample of failed responses as "ERRSAMPLE|<json>" lines.
@@ -387,6 +397,13 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
 fi
 TOOLKIT="$SCRIPT_DIR/target/release/toolkit"
 
+MACHINE_FILE="$GATEWAY_DIR/machine.json"
+if $HAS_TASKSET; then
+  "$TOOLKIT" machine "$MACHINE_FILE" "${ROLE_CPUS[@]}"
+else
+  "$TOOLKIT" machine "$MACHINE_FILE"
+fi
+
 echo "Starting subgraphs ..."
 subgraphs_cmd=(env PORT=4200 "$SCRIPT_DIR/target/release/subgraphs")
 if $HAS_TASKSET && [[ -n "$SUBGRAPHS_CPUSET" ]]; then
@@ -410,8 +427,6 @@ if ! $SUBGRAPHS_READY; then
   echo "Error: subgraphs failed to become ready. See '$SCRIPT_DIR/subgraphs.log'." >&2
   exit 1
 fi
-
-SUBGRAPHS_PIDS="$SUBGRAPHS_PID"
 
 cd "$GATEWAY_DIR"
 
@@ -500,15 +515,7 @@ if [[ "$LOAD_MODE" == "planning" ]]; then
   "${planning_cmd[@]}" &
   K6_PID=$!
 
-  monitor_target_opts=()
-  if [[ -n "$GATEWAY_PGID" ]]; then
-    monitor_target_opts=("-g" "$GATEWAY_PGID")
-  else
-    monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
-  fi
-  "$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -l "$K6_PID" \
-    -s "$SUBGRAPHS_PIDS" -o data.csv -r resources.csv -i "0.2" >/dev/null 2>&1 &
-  MONITOR_PID=$!
+  start_monitor "$(pwd)"
 
   planning_exit=0
   if wait "$K6_PID"; then
@@ -516,11 +523,8 @@ if [[ "$LOAD_MODE" == "planning" ]]; then
   else
     planning_exit=$?
   fi
-  sleep 0.2
-  kill "$MONITOR_PID" >/dev/null 2>&1 || true
-  wait "$MONITOR_PID" >/dev/null 2>&1 || true
-  MONITOR_PID=""
-  print_peak_resource_usage resources.csv
+  stop_monitor
+  "$TOOLKIT" usage "$(pwd)" "$MACHINE_FILE"
   if (( planning_exit != 0 )); then
     exit "$planning_exit"
   fi
@@ -539,13 +543,6 @@ maybe_taskset "${LOAD_CPUSET}" k6 run -e SUMMARY_PATH="$(pwd)" \
 
 export K6_PROMETHEUS_RW_SERVER_URL=http://localhost:9090/api/v1/write
 export K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true
-
-# Monitor target: the process group if available, otherwise the leader's tree.
-if [[ -n "$GATEWAY_PGID" ]]; then
-  monitor_target_opts=("-g" "$GATEWAY_PGID")
-else
-  monitor_target_opts=("-p" "$GATEWAY_LEADER_PID")
-fi
 
 # The warmup and earlier tests leave their summaries here; drop them so a
 # failing run can't be mistaken for a result.
@@ -577,27 +574,21 @@ for ((run = 1; run <= BENCH_RUNS; run++)); do
   "${load_cmd[@]}" &
   K6_PID=$!
 
-  # Monitor gateway, subgraphs, and load generator while k6 is running.
-  "$SCRIPT_DIR/monitor.sh" "${monitor_target_opts[@]}" -k "$K6_API_ADDR" -l "$K6_PID" \
-    -s "$SUBGRAPHS_PIDS" -o "$RUN_DIR/data.csv" -r "$RUN_DIR/resources.csv" -i "0.2" >/dev/null 2>&1 &
-  MONITOR_PID=$!
+  start_monitor "$RUN_DIR" --k6-api "$K6_API_ADDR"
 
   load_exit=0
   wait "$K6_PID" || load_exit=$?
-  sleep 1
-  kill "$MONITOR_PID" >/dev/null 2>&1 || true
-  wait "$MONITOR_PID" >/dev/null 2>&1 || true
-  MONITOR_PID=""
+  stop_monitor
 
   collect_k6_log "$RUN_DIR"
-  print_peak_resource_usage "$RUN_DIR/resources.csv"
+  "$TOOLKIT" usage "$RUN_DIR" "$MACHINE_FILE"
   if (( load_exit != 0 )); then
     exit "$load_exit"
   fi
 
   sleep 2
   echo "$run_start $(date +%s)" > "$RUN_DIR/timestamps.txt"
-  "$TOOLKIT" report "$RUN_DIR"
+  "$TOOLKIT" report "$RUN_DIR" "$MACHINE_FILE"
 done
 
 echo ""

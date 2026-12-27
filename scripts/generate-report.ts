@@ -54,6 +54,54 @@ function notEmpty<TValue>(value: TValue | null | undefined): value is TValue {
   return value !== null && value !== undefined;
 }
 
+type LimitedBy = "gateway" | "subgraphs" | "k6" | "unknown";
+
+// What limited the throughput of a run, see toolkit/usage.rs.
+type Bottleneck = {
+  limited_by: LimitedBy;
+  ranked: boolean;
+  reason: string | null;
+  warnings: string[];
+};
+
+// Averages over the measured part of a run, see toolkit/usage.rs. Values that
+// only Linux has are null elsewhere.
+type RoleUsage = {
+  cpu_pct: number;
+  rss_max_mb: number;
+  busy_pct: number | null;
+  steal_pct: number | null;
+  waiting_threads: number | null;
+  voluntary_switches_s: number | null;
+  involuntary_switches_s: number | null;
+};
+
+type Usage = {
+  gateway: RoleUsage;
+  subgraphs: RoleUsage;
+  k6: RoleUsage;
+  cpu_pressure_pct: number | null;
+  throttled_pct: number | null;
+  loopback_mb_s: number | null;
+  new_connections_s: number | null;
+  retransmits: number | null;
+  listen_drops: number | null;
+};
+
+// Written by `toolkit machine`.
+type Machine = {
+  os: string | null;
+  kernel: string | null;
+  cpu_model: string | null;
+  logical_cpus: number | null;
+  physical_cores: number | null;
+  k6: string | null;
+  gateway_cpus: number[];
+  subgraphs_cpus: number[];
+  k6_cpus: number[];
+  gateway_shares_core_with: string[];
+};
+
 // Written by `toolkit aggregate`.
 type RunsReport = {
   measured_runs: number;
@@ -68,13 +116,83 @@ type RunsReport = {
     p95: number;
     p99_9: number;
     success_rate: number;
+    usage: Usage | null;
+    bottleneck: Bottleneck | null;
   }>;
 };
 
 // Written by `toolkit report`.
 type RunStats = {
   mem_max: number; // MB
+  success_rate: number;
+  usage: Usage | null;
+  bottleneck: Bottleneck | null;
 };
+
+const roles = ["gateway", "subgraphs", "k6"] as const;
+
+function formatNumber(value: number | null | undefined, digits = 0) {
+  return value == null ? "-" : value.toFixed(digits);
+}
+
+// "99 / 61 / 48": how busy the CPUs of each role were, in percent.
+function formatBusy(usage: Usage | null | undefined) {
+  return usage
+    ? roles.map((role) => formatNumber(usage[role].busy_pct)).join(" / ")
+    : "-";
+}
+
+function formatSwitches(usage: RoleUsage) {
+  return usage.voluntary_switches_s == null ||
+    usage.involuntary_switches_s == null
+    ? "-"
+    : formatNumber(usage.voluntary_switches_s + usage.involuntary_switches_s);
+}
+
+function describeMachine(machine: Machine) {
+  return `${machine.cpu_model ?? "unknown CPU"}, ${
+    machine.physical_cores ?? "?"
+  } cores / ${machine.logical_cpus ?? "?"} threads`;
+}
+
+// CI can give every gateway another machine, and then part of the difference
+// between two gateways comes from the machine.
+function describeMachines(
+  reports: Array<{ name: string; machine: Machine | null }>
+) {
+  const gatewaysByMachine = new Map<string, string[]>();
+  for (const { name, machine } of reports) {
+    if (machine) {
+      const description = describeMachine(machine);
+      gatewaysByMachine.set(description, [
+        ...(gatewaysByMachine.get(description) ?? []),
+        name,
+      ]);
+    }
+  }
+  const machines = [...gatewaysByMachine];
+  const sharing = new Set(
+    reports.flatMap((r) => r.machine?.gateway_shares_core_with ?? [])
+  );
+  const sharingNote =
+    sharing.size > 0
+      ? ` The gateway shared a physical core with ${[...sharing].join(
+          " and "
+        )}, which slows it down when they are busy.`
+      : "";
+  if (machines.length === 0) {
+    return "";
+  }
+  if (machines.length === 1) {
+    return `All gateways ran on: ${machines[0][0]}.${sharingNote}`;
+  }
+  return [
+    "⚠️ **These gateways ran on different CPUs**, so part of the difference between them comes from the machine:",
+    "",
+    ...machines.map(([machine, names]) => `- ${machine}: ${names.join(", ")}`),
+    ...(sharingNote ? ["", sharingNote.trim()] : []),
+  ].join("\n");
+}
 
 function readOptionalJson<T>(filePath: string): T | null {
   return existsSync(filePath)
@@ -173,12 +291,19 @@ async function generateReport(artifactsRootPath: string) {
         duration: jsonSummary.duration,
         runs: readOptionalJson<RunsReport>(join(fullPath, "./runs.json")),
         stats: readOptionalJson<RunStats>(join(fullPath, "./stats.json")),
+        machine: readOptionalJson<Machine>(join(fullPath, "./machine.json")),
       };
     })
   );
+  // Highest RPS first. Gateways with failed requests go last: failing is fast.
+  const hasFailures = (r: { stats: RunStats | null }) =>
+    r.stats != null && r.stats.success_rate < 1;
   const validReportsData = reportsData
     .filter(notEmpty)
-    .sort((a, b) => b.rps - a.rps);
+    .sort(
+      (a, b) =>
+        Number(hasFailures(a)) - Number(hasFailures(b)) || b.rps - a.rps
+    );
 
   console.log(`Found ${validReportsData.length} valid reports`);
 
@@ -193,6 +318,7 @@ async function generateReport(artifactsRootPath: string) {
         return {
           "gateway-setup": v.name,
           rps: v.rps,
+          ranked: v.stats?.bottleneck?.ranked ? "ranked" : "not ranked",
         };
       }),
     },
@@ -206,6 +332,15 @@ async function generateReport(artifactsRootPath: string) {
       y: {
         field: "rps",
         type: "quantitative",
+      },
+      color: {
+        field: "ranked",
+        type: "nominal",
+        title: null,
+        scale: {
+          domain: ["ranked", "not ranked"],
+          range: ["#4c78a8", "#bab0ac"],
+        },
       },
     },
   };
@@ -237,6 +372,10 @@ async function generateReport(artifactsRootPath: string) {
     `Each gateway got one warmup, which is discarded, and ${Math.max(
       ...validReportsData.map((v) => v.runs?.measured_runs ?? 1)
     )} measured run(s). All numbers come from the run with the median RPS. CV is the standard deviation of the RPS across the runs, relative to the median: when two gateways differ by less than that, treat them as equal.`,
+    NEWLINE,
+    "A result is only ranked when the gateway was the limit: its CPUs were at least 95% busy, the CPUs of the subgraphs and of k6 at most 75%, nothing else took 5% or more of the gateway's CPUs, and no request failed. `≥` marks a gateway that was held back by the subgraphs or by k6, so it can do at least that much.",
+    NEWLINE,
+    describeMachines(validReportsData),
     NEWLINE,
     "### Comparison",
     NEWLINE,
@@ -292,12 +431,25 @@ async function generateReport(artifactsRootPath: string) {
           );
         }
 
+        const bottleneck = v.stats?.bottleneck;
+        const heldBack =
+          !hasFailures(v) &&
+          (bottleneck?.limited_by === "subgraphs" ||
+            bottleneck?.limited_by === "k6");
+        const remarks = [
+          ...(bottleneck?.reason && !hasFailures(v) ? [bottleneck.reason] : []),
+          ...(bottleneck?.warnings ?? []),
+        ];
+
         const spread = v.runs && v.runs.measured_runs > 1 ? v.runs : null;
 
         return {
           gw: v.name,
           version: v.runs?.version ?? "-",
-          rps: Math.round(v.rps),
+          rps: `${heldBack ? "≥ " : ""}${Math.round(v.rps)}`,
+          ranked: bottleneck ? (bottleneck.ranked ? "yes" : "no") : "-",
+          limitedBy: bottleneck?.limited_by ?? "-",
+          busy: formatBusy(v.stats?.usage),
           range: spread
             ? `${Math.round(spread.worst_rps)} - ${Math.round(spread.best_rps)}`
             : "-",
@@ -309,7 +461,10 @@ async function generateReport(artifactsRootPath: string) {
             v.jsonSummary.metrics.http_req_duration.values["p(95)"]
           )}ms`,
           memory: v.stats ? `${v.stats.mem_max} MB` : "-",
-          notes: notes.length === 0 ? "✅" : "❌ " + notes.join(", "),
+          notes: [
+            notes.length === 0 ? "✅" : "❌ " + notes.join(", "),
+            ...(remarks.length > 0 ? ["⚠️ " + remarks.join(", ")] : []),
+          ].join(" "),
         };
       }),
       {
@@ -317,6 +472,9 @@ async function generateReport(artifactsRootPath: string) {
           { name: "Gateway" },
           { name: "Version" },
           { name: "RPS ⬇️", align: "center" },
+          { name: "Ranked", align: "center" },
+          { name: "Limited by", align: "center" },
+          { name: "CPUs busy: gateway / subgraphs / k6 (%)", align: "center" },
           { name: "Worst - best RPS", align: "center" },
           { name: "CV", align: "center" },
           { name: "Requests", align: "center" },
@@ -325,6 +483,78 @@ async function generateReport(artifactsRootPath: string) {
           { name: "Notes", align: "left" },
         ],
       }
+    ),
+    NEWLINE,
+    formatSummary(
+      "Resource usage and machines",
+      [
+        "Averages over the measured part of the median run. CPU: 100% is one logical CPU. Waiting threads were ready to run but had no CPU. CPU pressure is the share of the time in which any thread on the machine waited for a CPU.",
+        NEWLINE,
+        tablemark(
+          validReportsData.flatMap((v) => {
+            const usage = v.stats?.usage;
+            return usage
+              ? roles.map((role) => ({
+                  gw: v.name,
+                  role,
+                  cpus: v.machine?.[`${role}_cpus`].join(",") || "not pinned",
+                  cpu: `${formatNumber(usage[role].cpu_pct)}%`,
+                  memory: `${formatNumber(usage[role].rss_max_mb)} MB`,
+                  waiting: formatNumber(usage[role].waiting_threads, 1),
+                  switches: formatSwitches(usage[role]),
+                  steal: formatNumber(usage[role].steal_pct, 1),
+                }))
+              : [];
+          }),
+          {
+            columns: [
+              { name: "Gateway" },
+              { name: "Role" },
+              { name: "CPU ids", align: "center" },
+              { name: "CPU", align: "center" },
+              { name: "Peak memory", align: "center" },
+              { name: "Waiting threads", align: "center" },
+              { name: "Context switches/s", align: "center" },
+              { name: "Steal (%)", align: "center" },
+            ],
+          }
+        ),
+        NEWLINE,
+        tablemark(
+          validReportsData.map((v) => {
+            const usage = v.stats?.usage;
+            return {
+              gw: v.name,
+              machine: v.machine ? describeMachine(v.machine) : "-",
+              system: v.machine
+                ? `${v.machine.os ?? "-"}, ${v.machine.kernel ?? "-"}`
+                : "-",
+              pressure: formatNumber(usage?.cpu_pressure_pct),
+              throttled: formatNumber(usage?.throttled_pct),
+              loopback: formatNumber(usage?.loopback_mb_s),
+              connections: formatNumber(usage?.new_connections_s, 1),
+              retransmits: formatNumber(usage?.retransmits),
+              drops: formatNumber(usage?.listen_drops),
+            };
+          }),
+          {
+            columns: [
+              { name: "Gateway" },
+              { name: "CPU" },
+              { name: "System" },
+              { name: "CPU pressure (%)", align: "center" },
+              { name: "CPU quota hit (%)", align: "center" },
+              { name: "Loopback MB/s", align: "center" },
+              { name: "New connections/s", align: "center" },
+              { name: "TCP retransmits", align: "center" },
+              { name: "Dropped connections", align: "center" },
+            ],
+          }
+        ),
+        NEWLINE,
+        validReportsData[0].machine?.k6 ?? "",
+        NEWLINE,
+      ].join("\n")
     ),
     NEWLINE,
     validReportsData
@@ -343,6 +573,8 @@ async function generateReport(artifactsRootPath: string) {
                       p95: `${Math.round(r.p95)}ms`,
                       p999: `${Math.round(r.p99_9)}ms`,
                       success: `${(r.success_rate * 100).toFixed(2)}%`,
+                      limitedBy: r.bottleneck?.limited_by ?? "-",
+                      busy: formatBusy(r.usage),
                     })),
                     {
                       columns: [
@@ -351,6 +583,11 @@ async function generateReport(artifactsRootPath: string) {
                         { name: "p95", align: "center" },
                         { name: "p99.9", align: "center" },
                         { name: "Success rate", align: "center" },
+                        { name: "Limited by", align: "center" },
+                        {
+                          name: "CPUs busy: gateway / subgraphs / k6 (%)",
+                          align: "center",
+                        },
                       ],
                     }
                   ),

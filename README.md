@@ -28,20 +28,14 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 
 - **`Makefile`**: Provides convenient commands (`install`, `run-subgraphs`, `test`, `test-all`) that orchestrate the entire benchmarking workflow
 - **`test.sh`**: Main test orchestration script that manages gateway lifecycle, CPU pinning, and resource monitoring
-- **`monitor.sh`**: Samples gateway, subgraph, and k6 CPU/RSS separately, alongside k6 performance metrics
 - **`k6.js`**: Load testing script that defines the GraphQL queries and load patterns (constant or stress testing modes)
-- **`toolkit`**: Rust-based CLI utility for processing raw data and generating reports
+- **`toolkit`**: Rust-based CLI utility that samples resource usage during a run, decides what limited it, and generates reports
 
 ### Benchmark Process
 
 1.  **Service Setup**: The `test.sh` script builds and starts the subgraphs, then starts the gateway using `setsid` for process group management and optionally pins each role to specific CPU cores using `taskset`. Both services are stopped when the test ends.
 2.  **Warmup Phase**: One brief warmup with constant load to stabilize the gateway. Its numbers are discarded
-3.  **Monitoring**: The `monitor.sh` script continuously tracks:
-     - CPU and memory usage of the gateway, subgraph server, and k6 load generator in `gateways/<gateway>/resources.csv`
-     - CPU allocation by physical core on Linux, keeping load generation, subgraphs, and gateway separate when at least three cores are available
-     - k6 performance metrics (VUs, RPS, P95 latency, success rate) via k6's REST API
-     - k6 metrics and gateway CPU/RSS remain in `data.csv`; per-process-group resource samples are in `resources.csv`
-     - peak gateway, subgraph, and k6 CPU usage printed after each test run, plus peak gateway RSS
+3.  **Monitoring**: `toolkit monitor` samples the gateway, the subgraphs, k6 and the machine once per second (see [What limited a run](#what-limited-a-run)). It runs on k6's CPUs, so it never uses the gateway's. `machine.json` records the hardware, the kernel, the tool versions and the CPUs each role got
 4.  **Load Testing**: The `k6` tool executes the selected test mode while monitoring continues. `constant` and `stress` are measured `BENCH_RUNS` times (see [Repeated runs](#repeated-runs))
 5.  **Data Processing**: The `toolkit` utility processes the raw monitoring data (`data.csv`) and k6 results (`k6_summary.json`) of every run into a `stats.json` with key metrics, and picks the median run
 6.  **Report Generation**: The `toolkit` provides summary views aggregating results across all tested gateways into comparative tables
@@ -55,7 +49,6 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 - `k6-planning.js`: The k6 script for the query planning benchmark.
 - `large-graph/`: The generated ~80 subgraph ecommerce supergraph used by `mode=planning-large` (subgraph SDLs, composed supergraph, Cosmo config and queries).
 - `scripts/generate-large-graph.ts`: Generates `large-graph/`.
-- `monitor.sh`: Script to monitor CPU and memory usage of a process.
 - `test.sh`: Script to run the benchmark for a single gateway.
 - `Makefile`: Provides convenience commands to run the benchmarks.
 - `TUNING.md`: Which settings a gateway may change from its defaults, and which ones do.
@@ -126,7 +119,7 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
       within a four-logical-CPU budget; the gateway is further restricted to
       one logical CPU so the subgraphs and load generator have more headroom.
 
-      Set `MEASURE_SECONDS` and `WARMUP_SECONDS` to change how long a run takes, and
+      Set `MEASURE_SECONDS` and `WARMUP_SECONDS` (both `60` by default) to change how long a run takes, and
       `BENCH_RUNS` to repeat it:
       ```bash
       BENCH_RUNS=5 make test gateway=hive-router mode=constant
@@ -143,9 +136,9 @@ The benchmark uses Unix-specific tools and commands that are not available on Wi
     The summary output will look something like this:
 
     ```
-    | Gateway | Version | RPS | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |
-    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-    | <gateway> | <version> | 1826.91 | 5 | 1.2 | 78.56 | 48.34 | 109861 | 166.00 | 53 | 100.00 |
+    | Gateway | Version | RPS | Ranked | Limited by | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | <gateway> | <version> | 1826.91 | yes | gateway | 5 | 1.2 | 78.56 | 48.34 | 109861 | 100.00 | 53 | 100.00 |
     ```
 
      ---
@@ -172,6 +165,36 @@ The run with the median RPS is the result. For an even `n` it is the faster of t
 - The same files next to `runs/` are copies from the median run.
 - `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation of the RPS across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
 - `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
+- `machine.json` has the CPU model, core count, memory, kernel, tool versions and the CPUs each role was pinned to.
+
+## What limited a run
+
+The RPS of a gateway only says something about the gateway if nothing else was the bottleneck. After every `constant` and `stress` run, the toolkit looks at how busy the CPUs of each role were on average, while k6's virtual users were active, and labels the run:
+
+| Label | When |
+| --- | --- |
+| `gateway` | The gateway's CPUs were at least 95% busy |
+| `subgraphs` or `k6` | The gateway's weren't, and this role's CPUs were more than 75% busy (the busier one of the two). The gateway can do at least this RPS, so the CI report shows it as `≥` |
+| `unknown` | Nothing was at its limit (for example, a gateway that can't use all of its CPUs), or the roles weren't pinned to separate CPUs |
+
+A result is **ranked** only when the label is `gateway`, the subgraphs and k6 were both at most 75% busy, neither other processes nor the hypervisor took 5% or more of the gateway's CPUs, and no request failed. Everything else is still listed, with the reason.
+
+Pinning needs `taskset`, so runs on macOS are always `unknown`. Use them to check that things work, not to compare gateways.
+
+`resources.csv` has one row per second. For each of `Gateway`, `Subgraphs` and `K6`:
+
+| Column | Meaning |
+| --- | --- |
+| `CPU`, `RSS_KB` | CPU time (100 is one logical CPU) and memory of the role's processes |
+| `Busy` | How busy the role's CPUs were, 0 to 100. Unlike `CPU`, it includes network interrupts and everything else on those CPUs |
+| `Other` | The part of it used by processes outside the role |
+| `Steal` | The part of it that the hypervisor gave to another virtual machine |
+| `Waiting` | Threads that were ready to run but had no CPU |
+| `Voluntary_Switches_s`, `Involuntary_Switches_s` | Context switches per second |
+
+And for the whole machine: `Pressure` (share of the time in which any thread waited for a CPU), `Throttled` (share of the time in which a cgroup CPU quota stopped us), `Loopback_MB_s`, `New_Connections_s`, `Open_Connections`, `Retransmits`, `Listen_Drops` and `Mem_Available_MB`. macOS only has `CPU` and `RSS_KB`.
+
+The averages are in `stats.json`. In CI, every gateway can get another machine, so the report also lists the CPU each one ran on. If they differ, part of the difference between two gateways comes from the machine.
 
 ## Query Planning Benchmark
 

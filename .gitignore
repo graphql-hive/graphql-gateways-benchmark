@@ -21,6 +21,7 @@ timestamps.txt
 runs.json
 gateways/*/runs/
 gateways/*/version.txt
+gateways/*/machine.json
 gateways/hotchocolate/bin
 gateways/hotchocolate/obj
 gateways/hotchocolate/out
