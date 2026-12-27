@@ -3,42 +3,43 @@
 > 📊 **Live Results Available Here:**
 > 👉 [the-guild.dev/graphql/hive/federation-gateway-performance](http://the-guild.dev/graphql/hive/federation-gateway-performance)
 
-This project contains a suite of tools to benchmark and compare the performance of different GraphQL federation gateways.
+This project benchmarks GraphQL federation gateways, all with the same subgraphs, query and CPUs.
 
-## What This Benchmark Measures
+## Quick start
 
-This benchmark evaluates GraphQL federation gateways across multiple performance dimensions:
+```bash
+make doctor                       # can this machine run it, and will the results mean something?
+make bench gateway=hive-router    # every scenario, about 25 minutes
+```
 
-- **Throughput (RPS)**: Requests per second handled by each gateway
-- **Latency**: Response times including P95 and P99.9 percentiles
-- **Resource Usage**: Maximum CPU and memory consumption during load
-- **Reliability**: Success rate under different load conditions
-- **Query Planning**: Time spent preparing (parsing, validating, normalizing and query planning) an operation the gateway has never seen before
+`make bench` installs the gateway if needed, runs it the way the published results are made, and prints the results. Without `gateway` it runs all of them, which takes about 4 hours. Options:
 
-The benchmark supports three testing modes:
-- **Constant Load**: Steady traffic with 50 virtual users to measure baseline efficiency
-- **Stress Testing**: Gradually increasing load to find breaking points and maximum capacity
-- **Query Planning**: Sequential cold vs. warm requests to measure per-operation planning cost
+| Option | Meaning |
+| --- | --- |
+| `gateway="hive-router cosmo"` | One or more of `apollo-gateway`, `apollo-router`, `apollo-router-v3`, `apollo-router-v3-incremental`, `cosmo`, `hive-gateway`, `hive-gateway-router-runtime`, `hive-router`, `hotchocolate` |
+| `mode="constant rate"` | Only these [scenarios](#scenarios). `planning` and `planning-large` only run when you ask for them |
+| `quick=1` | A few seconds per scenario, to check that everything works. The numbers mean nothing, and go to `results-quick/` |
 
-## Overview
+## Scenarios
 
-The benchmark process is orchestrated by a `Makefile` and a series of bash scripts that coordinate multiple tools. For each gateway defined in the `gateways/` directory, the process is as follows:
+| `mode` | What k6 does | What it shows |
+| --- | --- | --- |
+| `constant` | 50 users, each sends its next request once it got an answer | Maximum throughput |
+| `rate` | 50 requests per second, the same for every gateway | Latency and CPU time per request, without a queue. Sorted by p95 |
+| `delay` | Like `constant` with 100 users, and every subgraph request takes 4 ms longer | Throughput with subgraphs that are not instant |
+| `stress` | From 0 to 500 users and back to 50 | How latency and memory grow when there is too much traffic |
+| `planning`, `planning-large` | One user, new and repeated operations | [Cost of planning a query](#query-planning-benchmark) |
 
-### Tools and Scripts
+The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE` in the [profile](#cpus-per-role) of the machine.
 
-- **`Makefile`**: Provides convenient commands (`install`, `run-subgraphs`, `test`, `test-all`) that orchestrate the entire benchmarking workflow
-- **`test.sh`**: Main test orchestration script that manages gateway lifecycle, CPU pinning, and resource monitoring
-- **`k6.js`**: Load testing script that defines the GraphQL queries and load patterns (constant or stress testing modes)
-- **`toolkit`**: Rust-based CLI utility that samples resource usage during a run, decides what limited it, and generates reports
+## How a test works
 
-### Benchmark Process
+`bench.sh` runs `test.sh` once per scenario and gateway, one after the other. `test.sh`:
 
-1.  **Service Setup**: The `test.sh` script builds and starts the subgraphs, then starts the gateway using `setsid` for process group management and optionally pins each role to specific CPU cores using `taskset`. Both services are stopped when the test ends.
-2.  **Warmup Phase**: One brief warmup with constant load to stabilize the gateway. Its numbers are discarded
-3.  **Monitoring**: `toolkit monitor` samples the gateway, the subgraphs, k6 and the machine once per second (see [What limited a run](#what-limited-a-run)). It runs on k6's CPUs, so it never uses the gateway's. `machine.json` records the hardware, the kernel, the tool versions and the CPUs each role got
-4.  **Load Testing**: The `k6` tool executes the selected test mode while monitoring continues. `constant` and `stress` are measured `BENCH_RUNS` times (see [Repeated runs](#repeated-runs))
-5.  **Data Processing**: The `toolkit` utility processes the raw monitoring data (`data.csv`) and k6 results (`k6_summary.json`) of every run into a `stats.json` with key metrics, and picks the median run
-6.  **Report Generation**: The `toolkit` provides summary views aggregating results across all tested gateways into comparative tables
+1.  Starts the subgraphs and the gateway, each on its own CPUs, and waits until the gateway answers a query.
+2.  Warms the gateway up for 60 seconds. These numbers are discarded.
+3.  Runs k6 for 60 seconds, five times. `toolkit monitor` samples the gateway, the subgraphs, k6 and the machine once per second (see [What limited a run](#what-limited-a-run)). It runs on k6's CPUs, so it never uses the gateway's.
+4.  Turns every run into a `stats.json` and picks the median run (see [Repeated runs](#repeated-runs)).
 
 ## Project Structure
 
@@ -49,103 +50,36 @@ The benchmark process is orchestrated by a `Makefile` and a series of bash scrip
 - `k6-planning.js`: The k6 script for the query planning benchmark.
 - `large-graph/`: The generated ~80 subgraph ecommerce supergraph used by `mode=planning-large` (subgraph SDLs, composed supergraph, Cosmo config and queries).
 - `scripts/generate-large-graph.ts`: Generates `large-graph/`.
-- `test.sh`: Script to run the benchmark for a single gateway.
+- `test.sh`: Runs one scenario for one gateway.
 - `profiles/`: Which CPUs each role gets on a certain machine (see [CPUs per role](#cpus-per-role)).
-- `Makefile`: Provides convenience commands to run the benchmarks.
+- `bench.sh`: Runs several scenarios and gateways, and prints the results. `make bench` calls it.
+- `scripts/doctor.sh`: Checks the machine. `make doctor` calls it.
+- `results/`: The results, in `<mode>/<gateway>/`. Not in git.
+- `.k6-version`: The k6 version of the published results.
 - `TUNING.md`: Which settings a gateway may change from its defaults, and which ones do.
 
 ## Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install)
-- [k6](https://k6.io/docs/getting-started/installation/)
+- [k6](https://k6.io/docs/getting-started/installation/), in the version in `.k6-version`
 - Node.js (the version in `.node-version`)
 - For `hotchocolate`: the [.NET SDK](https://dotnet.microsoft.com/download) 10. Its `install.sh` installs one into `gateways/hotchocolate/.dotnet` if it is missing
 
-`test.sh` starts and stops the subgraphs itself.
+`make doctor` checks these, and tells you how to fix what is missing.
 
-## System Requirements
+**Use Linux to compare gateways.** On macOS everything works, but macOS can't give each role its own CPUs, so all results are marked "not comparable". Windows is not supported.
 
-**This benchmark only works on macOS and Linux.** Windows is not supported.
+## Running a part of it
 
-The benchmark uses Unix-specific tools and commands that are not available on Windows, including:
-- Process monitoring utilities (`taskset`, `setsid`)
-- CPU core detection commands (`nproc`, `sysctl`)
-- Shell scripts with Unix-specific functionality
+```bash
+make install gateway=hive-router                 # install or update one gateway; without it, all
+make test gateway=hive-router mode=stress        # one scenario, one gateway, one run
+BENCH_RUNS=5 make test gateway=hive-router mode=stress
+cargo run -p toolkit summary                     # print everything in results/
+cargo run -p toolkit summary results rate        # only some scenarios
+```
 
-**CPU Pinning Behavior**: If `taskset` and `setsid` are not available on your system, the benchmark will still run but processes will not be pinned to specific CPU cores. In this case, k6 (load generator), subgraphs, and gateway processes will run on all available cores, which may result in less consistent performance measurements due to CPU contention and context switching.
-
-## Usage
-
-1.  **Install Gateway Dependencies**:
-    This will run the `install.sh` script for each gateway.
-    ```bash
-    make install
-    ```
-
-2.  **Run Benchmarks**:
-    Each test builds and starts the subgraphs before starting the gateway, then stops both when the test ends. You can test a single gateway or all of them. Specify a testing mode: `constant`, `stress`, `planning` or `planning-large`.
-
-    *   **Test a single gateway:**
-        ```bash
-        make test gateway=<gateway_name> mode=<constant|stress|planning|planning-large>
-        ```
-        Replace `<gateway_name>` with one of: `apollo-gateway`, `apollo-router`, `apollo-router-v3`, `apollo-router-v3-incremental`, `cosmo`, `hive-gateway`, `hive-gateway-router-runtime`, `hive-router`, or `hotchocolate` (not in `planning-large`).
-
-        Examples:
-        ```bash
-        make test gateway=apollo-router mode=constant
-        make test gateway=hive-router mode=stress
-        make test gateway=apollo-router-v3-incremental mode=planning
-        ```
-
-    *   **Test all gateways:**
-        This will run the test for every gateway in the `gateways` directory and then print a summary table.
-        ```bash
-        make test-all mode=<constant|stress|planning|planning-large>
-        ```
-
-        Examples:
-        ```bash
-        make test-all mode=constant
-        make test-all mode=stress
-        make test-all mode=planning
-        ```
-
-      Set `MEASURE_SECONDS` and `WARMUP_SECONDS` (both `60` by default) to change how long a run takes, and
-      `BENCH_RUNS` to repeat it:
-      ```bash
-      BENCH_RUNS=5 make test gateway=hive-router mode=constant
-      ```
-
-3.  **View Summary Manually**:
-    If you have already run the tests and just want to see the summary table again:
-    ```bash
-    cargo run -p toolkit summary
-    cargo run -p toolkit planning-summary   # query planning results
-    cargo run -p toolkit planning-summary gateways large   # planning-large results
-    ```
-
-    The summary output will look something like this:
-
-    ```
-    | Gateway | Version | RPS | Ranked | Limited by | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |
-    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-    | <gateway> | <version> | 1826.91 | yes | gateway | 5 | 1.2 | 78.56 | 48.34 | 109861 | 100.00 | 53 | 100.00 |
-    ```
-
-     ---
-    🌐 **Want the full, up-to-date benchmark results (with all gateways compared)?**
-    Check them out here: [the-guild.dev/graphql/hive/federation-gateway-performance](http://the-guild.dev/graphql/hive/federation-gateway-performance)
-
-## Testing Modes
-
-- **Constant Mode** (`mode=constant`): Maintains steady traffic with 50 virtual users for 60 seconds to measure baseline performance and efficiency under normal load conditions.
-
-- **Stress Mode** (`mode=stress`): Gradually increases load to find the breaking point of each gateway, helping identify maximum capacity and reliability under pressure.
-
-- **Planning Mode** (`mode=planning`): Measures query planning cost. See [Query Planning Benchmark](#query-planning-benchmark).
-
-- **Planning Large Mode** (`mode=planning-large`): The planning benchmark against a generated ecommerce supergraph with ~80 subgraphs. See [Large supergraph](#large-supergraph).
+`make test` measures once unless you set `BENCH_RUNS`. The comment at the top of `test.sh` lists all settings, such as `WARMUP_SECONDS` and `MEASURE_SECONDS`.
 
 ## CPUs per role
 
@@ -154,7 +88,7 @@ On Linux, k6, the subgraphs and the gateway each run on their own CPUs. By defau
 To choose the CPUs yourself, add a file to `profiles/` and pass its name:
 
 ```bash
-BENCH_PROFILE=github-hosted make test gateway=hive-router mode=constant
+BENCH_PROFILE=github-hosted make bench gateway=hive-router
 ```
 
 | Setting | Meaning |
@@ -163,34 +97,45 @@ BENCH_PROFILE=github-hosted make test gateway=hive-router mode=constant
 | `GATEWAY_LOGICAL_CPUS` | Use only this many logical CPUs of the gateway's cores |
 | `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, `GATEWAY_CPUSET` | Exact logical CPUs, such as `4-7,12`. They win over the counts |
 | `CPU_LIMIT` | Consider only this many logical CPUs |
+| `BENCH_RATE` | Requests per second in `mode=rate`. Every gateway has to be able to answer this many (default: `50`) |
 
-All of them also work as environment variables, which win over the profile. In CI, `decide-runner.template.yaml` picks the profile together with the runner, so moving to another machine means a new file in `profiles/` and its name there.
+All of them also work as environment variables, which win over the profile. `make doctor` prints which CPUs each role gets. In CI, the profile has the same name as the runner, so moving to another machine means a new file in `profiles/` and a new option in `federation-v1.workflow.yaml`.
+
+## Pull requests
+
+Every pull request runs all scenarios with all gateways, and gets one comment per scenario with the results. It uses GitHub's own runners, with 3 runs of 30 seconds (60 for `stress`) instead of 5 of 60. The gateways of one scenario run one after the other on the same machine, so you can compare them with each other. Don't compare them with another scenario, pull request or the published results: those may come from a different CPU.
 
 ## Repeated runs
 
-One run says little about how much the numbers move by themselves. With `BENCH_RUNS=<n>`, `constant` and `stress` do one warmup and then `n` measured runs against the same gateway process. The default is `1`; CI uses 3 for pull requests and 5 otherwise.
+One run says little about how much the numbers move by themselves. With `BENCH_RUNS=<n>`, `test.sh` does one warmup and then `n` measured runs against the same gateway process. The default is `1` for `make test` and `5` for `make bench`.
 
-The run with the median RPS is the result. For an even `n` it is the faster of the two middle runs, so every reported number comes from a run that happened. In `gateways/<gateway>/`:
+The run with the median RPS is the result, or the one with the median p95 in `rate`, where the RPS is always the same. For an even `n` it is the upper one of the two middle runs, so every reported number comes from a run that happened. In `results/<mode>/<gateway>/`:
 
 - `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt`, `stats.json` and `subgraph_cache.json`.
 - The same files next to `runs/` are copies from the median run.
-- `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation of the RPS across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
+- `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
 - `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
 - `machine.json` has the CPU model, core count, memory, kernel, tool versions and the CPUs each role was pinned to.
+- `gateway_log.txt` is what the gateway printed.
+
+A new test replaces the folder of its scenario and gateway.
 
 ## What limited a run
 
-The RPS of a gateway only says something about the gateway if nothing else was the bottleneck. After every `constant` and `stress` run, the toolkit looks at how busy the CPUs of each role were on average, while k6's virtual users were active, and labels the run:
+The RPS of a gateway only says something about the gateway if nothing else was the bottleneck. After every run, the toolkit looks at how busy the CPUs of each role were on average, while k6's virtual users were active, and labels the run:
 
 | Label | When |
 | --- | --- |
 | `gateway` | The gateway's CPUs were at least 95% busy, and those of the subgraphs and k6 weren't |
 | `subgraphs` or `k6` | This role's CPUs (the busier one of the two) were at least 95% busy, or more than 75% while the gateway's were below 95%. The gateway can do at least this RPS, so the CI report shows it as `≥` |
+| `rate` | Only in `mode=rate`: the gateway answered everything that k6 sent. It isn't at its limit there, on purpose |
 | `unknown` | Nothing was at its limit (for example, a gateway that can't use all of its CPUs), or the roles weren't pinned to separate CPUs |
 
-A result is **ranked** only when the label is `gateway`, the subgraphs and k6 were both at most 75% busy, neither other processes nor the hypervisor took 5% or more of the gateway's CPUs, and no request failed. Everything else is still listed, with the reason.
+A result is **ranked** only when the label is `gateway` or `rate`, the subgraphs and k6 were both at most 75% busy, neither other processes nor the hypervisor took 5% or more of the gateway's CPUs, no request failed, and the run took at least 30 seconds. Everything else is still listed, with the reason.
 
-Pinning needs `taskset`, so runs on macOS are always `unknown`. Use them to check that things work, not to compare gateways.
+**Users who never got an answer** are a warning. When a gateway gets much more traffic than it can handle, some users of `stress` wait for the whole run. k6 doesn't count a request that never finished, so neither the latency nor the number of failed requests would show it.
+
+Pinning needs `taskset`, so runs on macOS are always `unknown` and "not comparable". Use them to check that things work, not to compare gateways.
 
 `resources.csv` has one row per second. For each of `Gateway`, `Subgraphs` and `K6`:
 
@@ -205,11 +150,11 @@ Pinning needs `taskset`, so runs on macOS are always `unknown`. Use them to chec
 
 And for the whole machine: `Pressure` (share of the time in which any thread waited for a CPU), `Throttled` (share of the time in which a cgroup CPU quota stopped us), `Loopback_MB_s`, `New_Connections_s`, `Open_Connections`, `Retransmits`, `Listen_Drops` and `Mem_Available_MB`. macOS only has `CPU` and `RSS_KB`.
 
-The averages are in `stats.json`, and the CI report draws the most important columns over time. In CI, every gateway can get another machine, so the report also lists the CPU each one ran on. If they differ, part of the difference between two gateways comes from the machine.
+The averages are in `stats.json`, and the CI report draws the most important columns over time. The report also lists the CPU each gateway ran on. The published results come from one machine.
 
 ### Keeping the subgraphs and k6 out of the way
 
-- **The subgraphs answer repeated requests from memory** in `constant` and `stress`. They return the same bytes for the same request anyway, and executing them takes more than twice the CPU time that a fast gateway needs for a request. They still receive, check (`Authorization`) and answer every request over HTTP. `subgraphs/cache.rs` only reuses a response after two real executions returned the same thing, and keeps executing one in 10,000 requests to compare. `subgraph_cache.json` has the counts, and a run gets a warning if less than 99% was answered from memory. `SUBGRAPH_CACHE=0` turns it off. The planning modes never use it: there, it would make the warm requests faster than the cold ones.
+- **The subgraphs answer repeated requests from memory** in the load tests. In `delay`, they wait 4 ms first. They return the same bytes for the same request anyway, and executing them takes more than twice the CPU time that a fast gateway needs for a request. They still receive, check (`Authorization`) and answer every request over HTTP. `subgraphs/cache.rs` only reuses a response after two real executions returned the same thing, and keeps executing one in 10,000 requests to compare. `subgraph_cache.json` has the counts, and a run gets a warning if less than 99% was answered from memory. `SUBGRAPH_CACHE=0` turns it off. The planning modes never use it: there, it would make the warm requests faster than the cold ones.
 - **k6 checks the status and size of every response**, but reads only some of them: the first of every size per virtual user, everything that failed, and one in 500 of the rest. In practice, a wrong response has another size, so it gets read and counted as failed.
 - **No other service runs on the machine.** The monitor uses k6's CPUs, and the charts in the CI report are drawn afterwards, on another machine.
 
@@ -232,7 +177,7 @@ Query tiers:
 | `federated` | The query used by the throughput benchmarks: 4 subgraphs, `@requires`, `@provides`, nested entity fetches |
 | `complex` | 6 root fields with overlapping selections and deep chains of entity jumps across all subgraphs |
 
-Results are written to `gateways/<gateway>/planning_stats.json` and summarized with `cargo run -p toolkit planning-summary`.
+Results are written to `results/planning/<gateway>/planning_stats.json` and summarized with `cargo run -p toolkit summary`.
 
 ### Plan quality
 
@@ -269,10 +214,10 @@ Everything in `large-graph/` is generated by `scripts/generate-large-graph.ts` a
 
 ```bash
 make test gateway=hive-router mode=planning-large
-make test-all mode=planning-large
+make bench mode=planning-large
 ```
 
-`PLANNING_ITERATIONS` defaults to `200` in this mode, because planning one of these operations takes some gateways hundreds of milliseconds. Results are written to `gateways/<gateway>/planning_large_stats.json`.
+`PLANNING_ITERATIONS` defaults to `200` in this mode, because planning one of these operations takes some gateways hundreds of milliseconds. Results are written to `results/planning-large/<gateway>/planning_large_stats.json`.
 
 To change the schema or the queries, edit the generator and run it again. It composes the supergraph with `@apollo/composition`, builds the Cosmo router config with `wgc`, and validates the queries against the composed schema:
 

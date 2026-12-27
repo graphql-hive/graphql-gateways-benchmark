@@ -1,16 +1,35 @@
 import http from "k6/http";
 import encoding from "k6/encoding";
 import { check } from "k6";
-import { Rate } from "k6/metrics";
+import { Counter, Rate } from "k6/metrics";
 import { textSummary } from "https://jslib.k6.io/k6-summary/0.0.1/index.js";
 
 const endpoint = __ENV.GATEWAY_ENDPOINT || "http://0.0.0.0:4000/graphql";
 const mode = __ENV.MODE || "constant";
-const isConstant = mode === "constant";
-const vus = __ENV.BENCH_VUS ? parseInt(__ENV.BENCH_VUS) : isConstant ? 50 : 500;
-const duration = __ENV.BENCH_OVER_TIME || "60s";
+const seconds = parseInt(__ENV.MEASURE_SECONDS || "60");
+const rate = parseInt(__ENV.BENCH_RATE || "50");
+
+// Every virtual user sends its next request when the previous one is answered,
+// except in `rate`: there, k6 sends requests at a fixed pace, and the users
+// only limit how many can wait for an answer at the same time.
+const defaultVus = {
+  constant: 50,
+  rate: 500,
+  // Most of the users wait for the subgraphs, so it takes more of them to keep
+  // the gateway busy.
+  delay: 100,
+  stress: 500,
+};
+if (!defaultVus[mode]) {
+  throw new Error(`Unknown MODE: ${mode}`);
+}
+const vus = parseInt(__ENV.BENCH_VUS || defaultVus[mode]);
 
 const successRate = new Rate("success_rate");
+// An overloaded gateway can leave users waiting for the whole run. k6 doesn't
+// count requests that never finished, so without these nobody would notice.
+const usersStarted = new Counter("users_started");
+const usersAnswered = new Counter("users_answered");
 
 // A few failed responses per VU are logged as "ERRSAMPLE|<json>" lines, which
 // test.sh collects into error_responses.jsonl.
@@ -18,51 +37,73 @@ const maxErrorSamplesPerVU = 5;
 const maxErrorBodyLength = 1024;
 let errorSamples = 0;
 
-const summaryTrendStats = [
-  "avg",
-  "min",
-  "med",
-  "max",
-  "p(90)",
-  "p(95)",
-  "p(99.9)",
-];
+const constantUsers = {
+  executor: "constant-vus",
+  vus,
+  duration: `${seconds}s`,
+};
 
-export const options = isConstant
-  ? {
-      duration,
-      vus,
-      summaryTrendStats,
-    }
-  : {
-      scenarios: {
-        stress: {
-          executor: "ramping-vus",
-          startVUs: 0,
-          stages: [
-            { duration: "10s", target: 50 },
-            { duration: "40s", target: vus },
-            { duration: "10s", target: 50 },
-          ],
-          gracefulRampDown: "1s",
-          gracefulStop: "0s",
-        },
-      },
-      summaryTrendStats,
-    };
+const scenarios = {
+  constant: constantUsers,
+  delay: constantUsers,
+  rate: {
+    executor: "constant-arrival-rate",
+    rate,
+    timeUnit: "1s",
+    duration: `${seconds}s`,
+    preAllocatedVUs: Math.min(50, vus),
+    maxVUs: vus,
+  },
+  // 60 seconds: 10 to reach 50 users, 40 to reach all of them, 10 to go back.
+  stress: {
+    executor: "ramping-vus",
+    startVUs: 0,
+    stages: [
+      { duration: `${Math.round((seconds * 1000) / 6)}ms`, target: 50 },
+      { duration: `${Math.round((seconds * 4000) / 6)}ms`, target: vus },
+      { duration: `${Math.round((seconds * 1000) / 6)}ms`, target: 50 },
+    ],
+    gracefulRampDown: "1s",
+    gracefulStop: "0s",
+  },
+};
 
-export function setup() {
-  for (let i = 0; i < vus * 2; i++) {
-    sendGraphQLRequest();
+export const options = {
+  scenarios: { [mode]: scenarios[mode] },
+  summaryTrendStats: [
+    "avg",
+    "min",
+    "med",
+    "max",
+    "p(90)",
+    "p(95)",
+    "p(99)",
+    "p(99.9)",
+  ],
+};
+
+let answered = false;
+
+export default function () {
+  if (__ITER === 0) {
+    usersStarted.add(1);
+  }
+  const res = makeGraphQLRequest();
+  if (!answered && res.status !== 0) {
+    answered = true;
+    usersAnswered.add(1);
   }
 }
 
-export default function () {
-  makeGraphQLRequest();
-}
-
+// The toolkit and the report read the settings of the run from the summary.
 export function handleSummary(data) {
-  return handleBenchmarkSummary(data, { vus, duration });
+  return handleBenchmarkSummary(data, {
+    mode,
+    vus,
+    seconds,
+    rate: mode === "rate" ? rate : null,
+    subgraph_delay_ms: parseInt(__ENV.SUBGRAPH_DELAY_MS || "0"),
+  });
 }
 
 let printIdentifiersMap = {};
@@ -174,7 +215,7 @@ function handleBenchmarkSummary(data, additionalContext = {}) {
 }
 
 function sendGraphQLRequest() {
-  graphqlRequest.params.headers.Authorization = `Bearer ${__VU || "setup"}-${requestId++}`;
+  graphqlRequest.params.headers.Authorization = `Bearer ${__VU}-${requestId++}`;
   const res = http.post(endpoint, graphqlRequest.payload, graphqlRequest.params);
 
   return res;
@@ -222,6 +263,8 @@ function makeGraphQLRequest() {
         })
     );
   }
+
+  return res;
 }
 
 function checkBody(body) {

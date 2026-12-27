@@ -17,11 +17,13 @@ git push -u origin update-results
 
 Then go to [federation-v1 Action](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) and click `Run workflow`, select the `update-results` branch and run it.
 
+Leave `runner` and `gateways` as they are. The workflow runs all gateways one after the other on `benchmark-runner-1`, which takes about 5 hours: 4 for the load tests and 1 for query planning. If you start another run meanwhile, it waits. A third one replaces the one that waits.
+
+The workflow commits a `<mode>_result.md` per scenario and the website's `*-data.csv`, first for the load tests and later for query planning. If a test of one of these two parts fails, that part is not committed, so check that both commits are there. If you chose another runner or some of the gateways, nothing is committed. In any case, the report is in the summary of the workflow run, and all files are in its artifacts.
+
 After the workflow is done, create a Pull Request from `update-results` to `main` and merge it.
 
-> Be careful about running this workflow manually, as it uses the hosted runners in this case which have limited resources. If you run into issues, consider running the benchmarks locally by following the instructions in the [README.md](README.md).
-
-> And within the PR you create, it will also trigger a regular workflow without hosted runners which might have different results in the PR comment. Just ignore them, and take the results in the updated `.md` files account.
+> The pull request runs the benchmark again, on GitHub's own runners and with fewer and shorter runs, and comments the results. Expect other numbers there, and keep the committed ones.
 
 ## How to deploy the updated website?
 

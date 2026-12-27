@@ -527,6 +527,7 @@ fn row(options: &Options, before: &Sample, after: &Sample) -> Vec<Option<f64>> {
 
 struct K6Metrics {
     vus: f64,
+    requests: f64,
     rps: f64,
     p95: f64,
     success_rate: f64,
@@ -566,10 +567,24 @@ fn parse_k6_metrics(body: &str) -> Option<K6Metrics> {
     };
     Some(K6Metrics {
         vus: value("vus", "value").unwrap_or(0.0),
+        requests: value("http_reqs", "count").unwrap_or(0.0),
         rps: value("http_reqs", "rate").unwrap_or(0.0),
         p95: value("http_req_duration", "p(95)").unwrap_or(0.0),
         success_rate: value("success_rate", "rate").unwrap_or(1.0),
     })
+}
+
+/// Virtual users that were active during the last `seconds`.
+///
+/// At a fixed rate, a user is only active for the few milliseconds of its
+/// request, so k6 reports 0 for most samples. If the requests kept coming, there
+/// was at least one. Clearly fewer than usual means that k6 stopped in between.
+fn active_vus(k6: &K6Metrics, requests_before: f64, seconds: f64) -> f64 {
+    let expected = k6.rps * seconds;
+    if k6.vus == 0.0 && expected > 0.0 && k6.requests - requests_before >= expected * 0.8 {
+        return 1.0;
+    }
+    k6.vus
 }
 
 pub fn header() -> String {
@@ -603,6 +618,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut before = source.sample(&options);
     let start = before.at;
     let mut tick = 0;
+    let mut requests = 0.0;
     loop {
         // Skip the seconds we missed instead of sampling twice in a row.
         tick = (start.elapsed().as_secs() as u32).max(tick) + 1;
@@ -613,7 +629,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("The gateway has exited. Stopping the monitor.");
             return Ok(());
         }
-        let k6 = options.k6_api.as_deref().and_then(k6_metrics);
+        let mut k6 = options.k6_api.as_deref().and_then(k6_metrics);
+        if let Some(k6) = &mut k6 {
+            k6.vus = active_vus(k6, requests, (after.at - before.at).as_secs_f64());
+            requests = k6.requests;
+        }
         let row = row(&options, &before, &after);
 
         let mut line = format!("{:.3},", (after.at - start).as_secs_f64());
@@ -731,7 +751,26 @@ mod tests {
         ]}"#;
         let metrics = parse_k6_metrics(body).unwrap();
         assert_eq!((metrics.vus, metrics.rps, metrics.p95), (50.0, 12.5, 3.5));
-        assert_eq!(metrics.success_rate, 1.0);
+        assert_eq!((metrics.requests, metrics.success_rate), (10.0, 1.0));
+    }
+
+    #[test]
+    fn notices_requests_at_a_fixed_rate() {
+        let active = |vus, requests, before| {
+            let k6 = K6Metrics {
+                vus,
+                requests,
+                rps: 50.0,
+                p95: 1.0,
+                success_rate: 1.0,
+            };
+            active_vus(&k6, before, 1.0)
+        };
+        assert_eq!(active(50.0, 500.0, 450.0), 50.0);
+        assert_eq!(active(0.0, 500.0, 451.0), 1.0);
+        // The last second, in which k6 stopped, and the one after it.
+        assert_eq!(active(0.0, 520.0, 500.0), 0.0);
+        assert_eq!(active(0.0, 520.0, 520.0), 0.0);
     }
 
     #[test]

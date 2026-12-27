@@ -46,6 +46,15 @@ impl Machine {
         self.cpus().iter().all(|cpus| !cpus.is_empty())
     }
 
+    /// Why the roles are not pinned. Such results can't be compared.
+    pub fn not_pinned_reason(&self) -> &'static str {
+        if self.os.as_deref().is_some_and(|os| os.starts_with("macOS")) {
+            "macOS can't give each role its own CPUs"
+        } else {
+            "the roles are not pinned to their own CPUs"
+        }
+    }
+
     /// Roles that are pinned to a logical CPU the gateway is pinned to.
     pub fn gateway_shares_cpus_with(&self) -> Vec<&'static str> {
         (1..3)
