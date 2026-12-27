@@ -173,8 +173,8 @@ The RPS of a gateway only says something about the gateway if nothing else was t
 
 | Label | When |
 | --- | --- |
-| `gateway` | The gateway's CPUs were at least 95% busy |
-| `subgraphs` or `k6` | The gateway's weren't, and this role's CPUs were more than 75% busy (the busier one of the two). The gateway can do at least this RPS, so the CI report shows it as `≥` |
+| `gateway` | The gateway's CPUs were at least 95% busy, and those of the subgraphs and k6 weren't |
+| `subgraphs` or `k6` | This role's CPUs (the busier one of the two) were at least 95% busy, or more than 75% while the gateway's were below 95%. The gateway can do at least this RPS, so the CI report shows it as `≥` |
 | `unknown` | Nothing was at its limit (for example, a gateway that can't use all of its CPUs), or the roles weren't pinned to separate CPUs |
 
 A result is **ranked** only when the label is `gateway`, the subgraphs and k6 were both at most 75% busy, neither other processes nor the hypervisor took 5% or more of the gateway's CPUs, and no request failed. Everything else is still listed, with the reason.

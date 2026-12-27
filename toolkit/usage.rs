@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::machine::{Machine, ROLE_NAMES};
 use crate::monitor::ROLES;
 
-/// The gateway is the limit when its CPUs are at least this busy ...
-const GATEWAY_SATURATED_PCT: f64 = 95.0;
-/// ... and a run is only ranked when the subgraphs and k6 stay below this.
+/// A role is at its limit when its CPUs are at least this busy.
+const SATURATED_PCT: f64 = 95.0;
+/// A run is only ranked when the subgraphs and k6 stay at or below this.
 /// Above it, requests start to queue in front of them, which slows down every
 /// gateway in a different way.
 const OTHERS_BUSY_PCT: f64 = 75.0;
@@ -252,22 +252,21 @@ fn limit(usage: Option<&Usage>, machine: Option<&Machine>) -> (LimitedBy, Option
     } else {
         (ROLE_NAMES[2], LimitedBy::K6, k6)
     };
-    let others_busy = busy > OTHERS_BUSY_PCT;
-    match (gateway >= GATEWAY_SATURATED_PCT, others_busy) {
-        (true, false) => (LimitedBy::Gateway, None),
-        (true, true) => (
-            LimitedBy::Gateway,
-            Some(format!("{busiest} CPUs were {busy:.0}% busy too")),
-        ),
-        (false, true) => (
-            limited_by,
-            Some(format!(
-                "{busiest} CPUs were {busy:.0}% busy, the gateway's only {gateway:.0}%"
-            )),
-        ),
-        (false, false) => unknown(format!(
+    let gateway_saturated = gateway >= SATURATED_PCT;
+    if busy >= SATURATED_PCT || (busy > OTHERS_BUSY_PCT && !gateway_saturated) {
+        // Also when both are at their limit: a faster gateway would not get
+        // more out of it.
+        let reason = format!("{busiest} CPUs were {busy:.0}% busy, the gateway's {gateway:.0}%");
+        (limited_by, Some(reason))
+    } else if !gateway_saturated {
+        unknown(format!(
             "nothing was at its limit, the gateway's CPUs were {gateway:.0}% busy"
-        )),
+        ))
+    } else if busy > OTHERS_BUSY_PCT {
+        let reason = format!("{busiest} CPUs were {busy:.0}% busy too");
+        (LimitedBy::Gateway, Some(reason))
+    } else {
+        (LimitedBy::Gateway, None)
     }
 }
 
@@ -399,6 +398,9 @@ mod tests {
         assert_eq!(label(95.0, 75.0, 75.0), (LimitedBy::Gateway, true));
         assert_eq!(label(99.0, 60.0, 80.0), (LimitedBy::Gateway, false));
         assert_eq!(label(80.0, 97.0, 90.0), (LimitedBy::Subgraphs, false));
+        // Both at their limit, as in the first CI run of Hive Router.
+        assert_eq!(label(96.0, 100.0, 65.0), (LimitedBy::Subgraphs, false));
+        assert_eq!(label(99.0, 94.9, 65.0), (LimitedBy::Gateway, false));
         assert_eq!(label(80.0, 60.0, 96.0), (LimitedBy::K6, false));
         // A gateway that can't use all of its CPUs, for example.
         assert_eq!(label(50.0, 40.0, 30.0), (LimitedBy::Unknown, false));
