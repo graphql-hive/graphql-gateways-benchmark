@@ -40,7 +40,7 @@ if [[ -n "${BENCH_PROFILE:-}" ]]; then
       '' | '#'*) ;;
       LOAD_CPUSET | SUBGRAPHS_CPUSET | GATEWAY_CPUSET | CPU_LIMIT | \
       LOAD_CORE_COUNT | SUBGRAPHS_CORE_COUNT | GATEWAY_CORE_COUNT | GATEWAY_LOGICAL_CPUS | \
-      BENCH_RATE)
+      BENCH_RATE | COOLDOWN_CELSIUS)
         [[ -n "${!name:-}" ]] || printf -v "$name" '%s' "$value"
         ;;
       *) echo "Error: unknown setting '$name' in '$PROFILE_FILE'." >&2; exit 1 ;;

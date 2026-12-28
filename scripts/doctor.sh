@@ -43,6 +43,7 @@ done
 
 echo "CPUs"
 source "$SCRIPT_DIR/scripts/cpus.sh"
+source "$SCRIPT_DIR/scripts/cooldown.sh"
 if [[ "$(uname -s)" != "Linux" ]]; then
   warn "macOS can't give each role its own CPUs, so the results are NOT COMPARABLE. Use Linux to compare gateways"
 elif ! $HAS_TASKSET || ! command -v setsid >/dev/null || ! command -v lscpu >/dev/null; then
@@ -66,6 +67,29 @@ else
   governor="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || true)"
   if [[ -n "$governor" && "$governor" != "performance" ]]; then
     warn "the CPU frequency governor is '$governor', so the CPUs' speed can change. Run: sudo cpupower frequency-set -g performance"
+  fi
+  # Intel's file means the opposite. Virtual machines have neither.
+  boost_off=""
+  if [[ -f "$SYSFS/devices/system/cpu/intel_pstate/no_turbo" ]]; then
+    if [[ "$(cat "$SYSFS/devices/system/cpu/intel_pstate/no_turbo")" == 0 ]]; then
+      boost_off="echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo"
+    fi
+  elif [[ "$(cat "$SYSFS/devices/system/cpu/cpufreq/boost" 2>/dev/null)" == 1 ]]; then
+    boost_off="echo 0 | sudo tee /sys/devices/system/cpu/cpufreq/boost"
+  fi
+  if [[ -n "$boost_off" ]]; then
+    warn "CPU boost is on, so the CPUs' speed depends on how hot and how busy they are. Until the next reboot: $boost_off"
+  fi
+  celsius="$(cpu_temperature)"
+  if [[ -z "$celsius" ]]; then
+    # Virtual machines never have a sensor.
+    if awk '/^flags/ { x86 = 1; if (/ hypervisor/) vm = 1 } END { exit !(x86 && !vm) }' /proc/cpuinfo; then
+      warn "no CPU temperature sensor found, so there is no cooldown between the runs. Try: sudo modprobe coretemp (Intel) or sudo modprobe k10temp (AMD)"
+    fi
+  elif ((celsius > COOLDOWN_CELSIUS)); then
+    warn "the CPU is at $celsius °C, and the cooldown waits for $COOLDOWN_CELSIUS °C. If it is never cooler than this, set COOLDOWN_CELSIUS higher"
+  else
+    ok "the CPU is at $celsius °C"
   fi
 fi
 load="$(uptime | sed 's/.*load average[s]*: *//; s/[, ].*//')"

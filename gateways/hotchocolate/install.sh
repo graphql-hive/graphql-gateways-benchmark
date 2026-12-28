@@ -8,13 +8,18 @@ if [ -z "$VERSION" ]; then
   echo "Error: no HotChocolate.Fusion.AspNetCore version in Gateway.csproj" >&2
   exit 1
 fi
-DOTNET_CHANNEL="10.0"
+DOTNET_CHANNEL="11.0"
+
+has_sdk() {
+  "$1" --list-sdks 2>/dev/null | grep "^${DOTNET_CHANNEL%%.*}\." >/dev/null
+}
 
 # Use an existing .NET SDK of the required major version when one is
-# available, otherwise install one locally into ./.dotnet (run.sh picks it up).
-if ! command -v dotnet >/dev/null 2>&1 || ! dotnet --list-sdks 2>/dev/null | grep -q "^${DOTNET_CHANNEL%%.*}\."; then
+# available, otherwise install one locally into ./.dotnet. If that folder is
+# there, run.sh always uses it, so it has to have the right version.
+if [ -x .dotnet/dotnet ] || ! has_sdk dotnet; then
   export DOTNET_ROOT="$(pwd)/.dotnet"
-  if [ ! -x "$DOTNET_ROOT/dotnet" ]; then
+  if ! has_sdk "$DOTNET_ROOT/dotnet"; then
     curl -sSfL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
     bash ./dotnet-install.sh --channel "$DOTNET_CHANNEL" --install-dir "$DOTNET_ROOT"
     rm -f dotnet-install.sh

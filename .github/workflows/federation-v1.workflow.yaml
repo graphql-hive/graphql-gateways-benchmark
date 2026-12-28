@@ -1,5 +1,5 @@
 # The published results: every gateway on the same machine, one after the other.
-# About 4 hours for the load tests and 1 hour for query planning. It ends with a
+# 4 to 6 hours for the load tests and 1 hour for query planning. It ends with a
 # preview of the website; website.yaml publishes it.
 name: federation-v1
 # website.yaml checks this name before it publishes a run.

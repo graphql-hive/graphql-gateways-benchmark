@@ -14,6 +14,8 @@ export interface Machine {
   logical_cpus: number | null;
   physical_cores: number | null;
   virtual_machine: boolean | null;
+  /** Null when unknown, and missing in older results. */
+  cpu_boost?: boolean | null;
   memory_mb: number | null;
   k6: string | null;
   commit: string | null;

@@ -24,6 +24,9 @@ pub struct Machine {
     pub physical_cores: Option<usize>,
     /// The CPU reports that it runs under a hypervisor.
     pub virtual_machine: Option<bool>,
+    /// The CPU may run faster than its base clock while it is cool enough.
+    /// Unknown in virtual machines and on macOS.
+    pub cpu_boost: Option<bool>,
     pub memory_mb: Option<u64>,
     /// "github-hosted" or "self-hosted" in GitHub Actions.
     pub runner: Option<String>,
@@ -125,6 +128,15 @@ fn physical_core(sys_cpu: &Path, cpu: u32) -> Option<(u32, u32)> {
     Some((read("physical_package_id")?, read("core_id")?))
 }
 
+fn cpu_boost(sys_cpu: &Path) -> Option<bool> {
+    let read = |file: &str| std::fs::read_to_string(sys_cpu.join(file)).ok();
+    // Intel's driver has the opposite setting.
+    if let Some(no_turbo) = read("intel_pstate/no_turbo") {
+        return Some(no_turbo.trim() == "0");
+    }
+    Some(read("cpufreq/boost")?.trim() == "1")
+}
+
 fn shares_core_with(cpus: [&[u32]; 3], core: impl Fn(u32) -> Option<(u32, u32)>) -> Vec<String> {
     let cores = |role: usize| -> BTreeSet<(u32, u32)> {
         cpus[role].iter().filter_map(|cpu| core(*cpu)).collect()
@@ -186,6 +198,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             machine.gateway_shares_core_with.join(", ")
         );
     }
+    if machine.cpu_boost == Some(true) {
+        println!("WARN: CPU boost is on, so the speed depends on how hot and how busy the CPU is");
+    }
     Ok(())
 }
 
@@ -218,6 +233,7 @@ fn add_linux(machine: &mut Machine) {
     machine.memory_mb = colon_value(&read("/proc/meminfo"), "MemTotal")
         .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
         .map(|kb| kb / 1024);
+    machine.cpu_boost = cpu_boost(sys_cpu);
     machine.gateway_shares_core_with =
         shares_core_with(machine.cpus(), |cpu| physical_core(sys_cpu, cpu));
 }
@@ -237,6 +253,25 @@ mod tests {
         let one_thread_per_core = |cpu: u32| Some((0, cpu));
         assert!(shares_core_with([&[3], &[1, 2], &[0]], one_thread_per_core).is_empty());
         assert!(shares_core_with([&[3], &[1, 2], &[0]], |_| None).is_empty());
+    }
+
+    #[test]
+    fn knows_whether_boost_is_on() {
+        let sys_cpu = std::env::temp_dir().join(format!("toolkit-boost-{}", std::process::id()));
+        let boost_with = |file: &str, content: &str| {
+            let path = sys_cpu.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            let boost = cpu_boost(&sys_cpu);
+            std::fs::remove_file(path).unwrap();
+            boost
+        };
+        assert_eq!(boost_with("cpufreq/boost", "1\n"), Some(true));
+        assert_eq!(boost_with("cpufreq/boost", "0\n"), Some(false));
+        assert_eq!(boost_with("intel_pstate/no_turbo", "0\n"), Some(true));
+        assert_eq!(boost_with("intel_pstate/no_turbo", "1\n"), Some(false));
+        assert_eq!(cpu_boost(&sys_cpu), None);
+        std::fs::remove_dir_all(sys_cpu).unwrap();
     }
 
     #[test]

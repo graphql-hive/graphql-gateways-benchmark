@@ -21,6 +21,7 @@ function Cpus({ machine }: { machine: Machine }) {
     subgraphs_cpus,
     k6_cpus,
     gateway_shares_core_with,
+    cpu_boost,
     profile,
   } = machine;
   if (!gateway_cpus.length || !subgraphs_cpus.length || !k6_cpus.length) {
@@ -40,6 +41,12 @@ function Cpus({ machine }: { machine: Machine }) {
         <Warning>
           The gateway shares a physical core with{" "}
           {gateway_shares_core_with.join(" and ")}.
+        </Warning>
+      )}
+      {cpu_boost && (
+        <Warning>
+          CPU boost was on, so the speed of the CPUs depended on how hot and how
+          busy they were.
         </Warning>
       )}
     </>

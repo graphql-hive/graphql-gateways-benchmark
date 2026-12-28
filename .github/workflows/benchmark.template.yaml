@@ -37,7 +37,8 @@ jobs:
   bench:
     runs-on: ${{ inputs.runner }}
     name: bench
-    timeout-minutes: 360
+    # All load tests take up to 6 hours, with the longest cooldowns.
+    timeout-minutes: 480
     permissions:
       contents: read
     steps:
