@@ -258,6 +258,7 @@ for (const tier of TIERS) {
     warm: new Trend(`planning_${tier}_warm`, true),
     cold: new Trend(`planning_${tier}_cold`, true),
     overhead: new Trend(`planning_${tier}_overhead`, true),
+    success: new Rate(`planning_${tier}_success`),
   };
 }
 const successRate = new Rate("success_rate");
@@ -294,6 +295,34 @@ const params = {
 };
 let requestId = 0;
 
+// The first failed responses to every query are logged as "ERRSAMPLE|<json>"
+// lines, which test.sh collects into error_responses.jsonl.
+const maxErrorSamples = 3;
+const failures = {};
+
+function logFailure(query, res) {
+  failures[query] = (failures[query] || 0) + 1;
+  if (failures[query] > maxErrorSamples) {
+    return;
+  }
+  let body = res.body || "";
+  try {
+    // They can come after the data, which is long.
+    body = JSON.stringify(JSON.parse(body).errors) || body;
+  } catch {
+    // Not JSON.
+  }
+  console.log(
+    "ERRSAMPLE|" +
+      JSON.stringify({
+        query,
+        status: res.status,
+        error: res.error,
+        body: body.slice(0, 1024),
+      })
+  );
+}
+
 function buildQuery(tier, id) {
   return QUERIES[tier].replaceAll("__ID__", id);
 }
@@ -311,8 +340,9 @@ function send(tier, id) {
     "has data": (r) => !!r.body && r.body.includes(`"data":{`),
   });
   successRate.add(ok);
-  if (!ok && __ENV.PRINT_ONCE) {
-    console.log(`‼️ ${tier} request failed (${res.status}): ${res.body}`);
+  trends[tier].success.add(ok);
+  if (!ok) {
+    logFailure(tier, res);
   }
   return ok ? res.timings.duration : null;
 }

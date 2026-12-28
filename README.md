@@ -46,7 +46,7 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 - `gateways/`: Contains subdirectories for each gateway to be benchmarked. Each gateway needs an `install.sh` to set up dependencies, a `run.sh` to start the server, and a `gateway.json` with its name and repository for the [website](#website). The name has to be the one in the [federation audit](https://the-guild.dev/graphql/hive/federation-gateway-audit).
 - `toolkit/`: A Rust crate with a command-line tool to process and summarize benchmark results.
 - `subgraphs/`: Contains the Rust source for the GraphQL subgraphs used for testing, and `supergraph.graphql`, their composed schema.
-- `k6.js`: The k6 script for load testing.
+- `k6.js`: The k6 script for load testing. `k6-response.js` has the response it expects.
 - `k6-planning.js`: The k6 script for the query planning benchmark.
 - `large-graph/`: The generated ~80 subgraph ecommerce supergraph used by `mode=planning-large` (subgraph SDLs, composed supergraph, Cosmo config and queries).
 - `scripts/generate-large-graph.ts`: Generates `large-graph/`.
@@ -125,7 +125,7 @@ The run with the median RPS is the result, or the one with the median p95 in `ra
 - The same files next to `runs/` are copies from the median run.
 - `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
 - `data.csv` has the users, requests, average latency, CPU and memory of every second.
-- `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
+- `error_responses.jsonl` has a few of the failed responses, if there were any.
 - `machine.json` has the CPU model, core count, memory, kernel, tool versions and the CPUs each role was pinned to.
 - `gateway_log.txt` is what the gateway printed.
 

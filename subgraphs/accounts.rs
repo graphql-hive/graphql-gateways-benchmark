@@ -1,8 +1,8 @@
 use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema, SimpleObject, ID};
-use lazy_static::lazy_static;
+use std::sync::LazyLock;
 
-lazy_static! {
-    static ref USERS: Vec<User> = vec![
+static USERS: LazyLock<Vec<User>> = LazyLock::new(|| {
+    vec![
         User {
             id: ID("1".to_string()),
             name: Some("Uri Goldshtein".to_string()),
@@ -38,9 +38,9 @@ lazy_static! {
             name: Some("Laurin Quast".to_string()),
             username: Some("laurin".to_string()),
             birthday: Some(1234567890),
-        }
-    ];
-}
+        },
+    ]
+});
 
 #[derive(SimpleObject, Clone)]
 pub struct User {

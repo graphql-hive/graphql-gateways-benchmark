@@ -24,6 +24,12 @@ expand_cpus() {
   done
 }
 
+# Joins its arguments with commas.
+join() {
+  local IFS=,
+  echo "$*"
+}
+
 HAS_TASKSET=false
 if command -v taskset >/dev/null; then
   HAS_TASKSET=true
@@ -50,39 +56,18 @@ fi
 
 CORES="$(get_logical_cores)"
 
-get_available_cpus() {
-  local cpu_list=""
-  if $HAS_TASKSET; then
-    cpu_list="$(taskset -pc "$$" 2>/dev/null | sed 's/.*: //')"
-  fi
-  if [[ -z "$cpu_list" ]] && [[ -r /proc/self/status ]]; then
-    cpu_list="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
-  fi
-  if [[ -n "$cpu_list" ]]; then
-    local part start end cpu
-    IFS=',' read -ra parts <<< "$cpu_list"
-    for part in "${parts[@]}"; do
-      if [[ "$part" == *-* ]]; then
-        start="${part%-*}"
-        end="${part#*-}"
-        for ((cpu = start; cpu <= end; cpu++)); do AVAILABLE_CPUS+=("$cpu"); done
-      else
-        AVAILABLE_CPUS+=("$part")
-      fi
-    done
-  else
-    for ((cpu = 0; cpu < CORES; cpu++)); do AVAILABLE_CPUS+=("$cpu"); done
-  fi
-
-  if [[ -n "${CPU_LIMIT:-}" ]]; then
-    if (( CPU_LIMIT < ${#AVAILABLE_CPUS[@]} )); then
-      AVAILABLE_CPUS=("${AVAILABLE_CPUS[@]:0:CPU_LIMIT}")
-    fi
-  fi
-}
-
-AVAILABLE_CPUS=()
-get_available_cpus
+# The CPUs this script may use. All of them, if the system doesn't tell.
+cpu_list=""
+if $HAS_TASKSET; then
+  cpu_list="$(taskset -pc "$$" 2>/dev/null | sed 's/.*: //')"
+fi
+if [[ -z "$cpu_list" && -r /proc/self/status ]]; then
+  cpu_list="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+fi
+AVAILABLE_CPUS=($(expand_cpus "${cpu_list:-0-$((CORES - 1))}"))
+if [[ -n "${CPU_LIMIT:-}" ]]; then
+  AVAILABLE_CPUS=("${AVAILABLE_CPUS[@]:0:CPU_LIMIT}")
+fi
 
 cpu_is_allowed() {
   local candidate="$1" allowed
@@ -120,9 +105,6 @@ if ((${#CORE_KEYS[@]} == 0)); then
   done
 fi
 
-default_load=""
-default_subgraphs=""
-default_gateway=""
 if ((${#CORE_KEYS[@]} < 3 && ${#AVAILABLE_CPUS[@]} >= 3)); then
   # With too few physical cores to reserve one whole core per role, allocate
   # disjoint logical CPUs instead. This preserves a 2-CPU gateway on a
@@ -130,15 +112,11 @@ if ((${#CORE_KEYS[@]} < 3 && ${#AVAILABLE_CPUS[@]} >= 3)); then
   echo "WARN: Fewer than three physical cores are available; roles will use disjoint logical CPUs and may share SMT cores." >&2
   default_load="${AVAILABLE_CPUS[0]}"
   default_subgraphs="${AVAILABLE_CPUS[1]}"
-  for cpu in "${AVAILABLE_CPUS[@]:2}"; do
-    default_gateway+="${default_gateway:+,}${cpu}"
-  done
+  default_gateway="$(join "${AVAILABLE_CPUS[@]:2}")"
 elif ((${#CORE_KEYS[@]} >= 3)); then
   default_load="${CORE_CPU_LISTS[0]}"
   default_subgraphs="${CORE_CPU_LISTS[1]}"
-  for core_cpus in "${CORE_CPU_LISTS[@]:2}"; do
-    default_gateway+="${default_gateway:+,}${core_cpus}"
-  done
+  default_gateway="$(join "${CORE_CPU_LISTS[@]:2}")"
 elif ((${#CORE_KEYS[@]} == 2)); then
   echo "WARN: Only two physical cores are available; gateway and subgraphs will share one." >&2
   default_load="${CORE_CPU_LISTS[0]}"
@@ -160,54 +138,28 @@ if [[ -n "${LOAD_CORE_COUNT:-}${SUBGRAPHS_CORE_COUNT:-}${GATEWAY_CORE_COUNT:-}" 
   if [[ "$load_core_count" =~ ^[1-9][0-9]*$ &&
         "$subgraphs_core_count" =~ ^[1-9][0-9]*$ &&
         "$gateway_core_count" =~ ^[1-9][0-9]*$ ]]; then
-    requested_core_count=$((load_core_count + subgraphs_core_count + gateway_core_count))
-    automatic_load="$default_load"
-    automatic_subgraphs="$default_subgraphs"
-    automatic_gateway="$default_gateway"
-    default_load=""
-    default_subgraphs=""
-    default_gateway=""
-    if ((${#CORE_KEYS[@]} >= requested_core_count)); then
-      core_index=0
-      for ((i = 0; i < load_core_count; i++)); do
-        default_load+="${default_load:+,}${CORE_CPU_LISTS[$core_index]}"
-        core_index=$((core_index + 1))
-      done
-      for ((i = 0; i < subgraphs_core_count; i++)); do
-        default_subgraphs+="${default_subgraphs:+,}${CORE_CPU_LISTS[$core_index]}"
-        core_index=$((core_index + 1))
-      done
-      for ((i = 0; i < gateway_core_count; i++)); do
-        default_gateway+="${default_gateway:+,}${CORE_CPU_LISTS[$core_index]}"
-        core_index=$((core_index + 1))
-      done
-      if [[ "${GATEWAY_LOGICAL_CPUS:-}" =~ ^[1-9][0-9]*$ ]]; then
-        IFS=',' read -ra gateway_cpus <<< "$default_gateway"
-        default_gateway="$(IFS=,; echo "${gateway_cpus[*]:0:GATEWAY_LOGICAL_CPUS}")"
-      fi
-    elif ((${#AVAILABLE_CPUS[@]} >= requested_core_count)); then
-      echo "WARN: Requested role core groups are unavailable; assigning disjoint logical CPUs instead." >&2
+    requested=$((load_core_count + subgraphs_core_count + gateway_core_count))
+    gateway_limit=""
+    if ((${#CORE_KEYS[@]} >= requested)); then
+      units=("${CORE_CPU_LISTS[@]}")
+      gateway_limit="${GATEWAY_LOGICAL_CPUS:-}"
+    else
       # Ordered by physical core, so that the last role is the least likely to
       # share its core with another one.
-      IFS=' ' read -ra cpus_by_core <<< "${CORE_CPU_LISTS[*]//,/ }"
-      cpu_index=0
-      for ((i = 0; i < load_core_count; i++)); do
-        default_load+="${default_load:+,}${cpus_by_core[$cpu_index]}"
-        cpu_index=$((cpu_index + 1))
-      done
-      for ((i = 0; i < subgraphs_core_count; i++)); do
-        default_subgraphs+="${default_subgraphs:+,}${cpus_by_core[$cpu_index]}"
-        cpu_index=$((cpu_index + 1))
-      done
-      for ((i = 0; i < gateway_core_count; i++)); do
-        default_gateway+="${default_gateway:+,}${cpus_by_core[$cpu_index]}"
-        cpu_index=$((cpu_index + 1))
-      done
-    else
+      units=(${CORE_CPU_LISTS[*]//,/ })
+    fi
+    if ((${#units[@]} < requested)); then
       echo "WARN: Not enough CPUs for requested role allocation; using automatic allocation." >&2
-      default_load="$automatic_load"
-      default_subgraphs="$automatic_subgraphs"
-      default_gateway="$automatic_gateway"
+    else
+      if ((${#CORE_KEYS[@]} < requested)); then
+        echo "WARN: Requested role core groups are unavailable; assigning disjoint logical CPUs instead." >&2
+      fi
+      default_load="$(join "${units[@]:0:load_core_count}")"
+      default_subgraphs="$(join "${units[@]:load_core_count:subgraphs_core_count}")"
+      default_gateway="$(join "${units[@]:load_core_count+subgraphs_core_count:gateway_core_count}")"
+      if [[ "$gateway_limit" =~ ^[1-9][0-9]*$ ]]; then
+        default_gateway="$(cut -d, -f"1-$gateway_limit" <<< "$default_gateway")"
+      fi
     fi
   else
     echo "WARN: LOAD_CORE_COUNT, SUBGRAPHS_CORE_COUNT, and GATEWAY_CORE_COUNT must be positive integers." >&2

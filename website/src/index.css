@@ -1,40 +1,10 @@
 @import "tailwindcss";
-@import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant fixed (&:is(.layout-fixed *));
 
 .container {
     margin-inline: auto;
-}
-
-.hive-left-top {
-    position: absolute;
-    width: 430px;
-    height: 430px;
-    left: 0;
-    top: 0;
-
-    background: linear-gradient(
-        138.54deg,
-        rgba(255, 255, 255, 0.1) 11.66%,
-        rgba(255, 255, 255, 0.3) 74.87%
-    );
-    transform: rotate(180deg);
-}
-
-.hive-right-bottom {
-    position: absolute;
-    width: 430px;
-    height: 430px;
-    right: -140px;
-    bottom: -140px;
-
-    background: linear-gradient(
-        138.54deg,
-        rgba(255, 255, 255, 0.1) 11.66%,
-        rgba(255, 255, 255, 0.3) 74.87%
-    );
 }
 
 @theme inline {
@@ -221,10 +191,5 @@
     .shadow-lg,
     .shadow-xl {
         box-shadow: none;
-    }
-
-    [data-slot="toggle-group"],
-    [data-slot="toggle-group-item"] {
-        @apply !rounded-none !shadow-none;
     }
 }

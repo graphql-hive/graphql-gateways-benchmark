@@ -27,8 +27,6 @@ mod inventory;
 mod products;
 mod reviews;
 
-extern crate lazy_static;
-
 /// One subgraph request seen while tracing, in microseconds since the trace
 /// started.
 struct Fetch {

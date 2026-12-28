@@ -91,7 +91,7 @@ impl ResponseCache {
         };
 
         let request_number = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
-        if request_number % self.verify_every != 0 {
+        if !request_number.is_multiple_of(self.verify_every) {
             if let Some(State::Verified(stored)) = self.entries.read().unwrap().get(&key) {
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 return stored.clone().into_response();

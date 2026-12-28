@@ -14,9 +14,7 @@ use async_graphql::{
     },
     parser::{
         parse_schema,
-        types::{
-            BaseType, ConstDirective, FieldDefinition, Type, TypeKind, TypeSystemDefinition,
-        },
+        types::{BaseType, ConstDirective, FieldDefinition, Type, TypeKind, TypeSystemDefinition},
     },
     Name, Positioned, Value,
 };
@@ -120,7 +118,7 @@ fn mock<'a>(leaf: &Leaf, field: &str, index: usize) -> FieldValue<'a> {
         Leaf::String => FieldValue::value(format!("{}-{}", field, index + 1)),
         Leaf::Int => FieldValue::value((index as i32 + 1) * 7),
         Leaf::Float => FieldValue::value((index as f64 + 1.0) * 1.5),
-        Leaf::Boolean => FieldValue::value(index % 2 == 0),
+        Leaf::Boolean => FieldValue::value(index.is_multiple_of(2)),
         Leaf::Enum(value) => FieldValue::value(Value::Enum(Name::new(value))),
         Leaf::Object => FieldValue::owned_any(Node::new(index)),
         Leaf::Abstract(types) => {

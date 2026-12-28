@@ -21,5 +21,11 @@ done
 
 for gateway in "$@"; do
   echo "Installing $gateway ..."
-  (cd "gateways/$gateway" && ./install.sh)
+  # Again if it fails, because a failed download would cost all results of this
+  # gateway.
+  (cd "gateways/$gateway" && ./install.sh) || {
+    echo "Installing $gateway failed. Trying again ..." >&2
+    sleep 5
+    (cd "gateways/$gateway" && ./install.sh)
+  }
 done

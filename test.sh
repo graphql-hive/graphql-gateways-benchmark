@@ -115,39 +115,23 @@ if command -v setsid >/dev/null; then
   HAS_SETSID=true
 fi
 
+# In front of a command, these pin it, and everything it starts, to the CPUs of
+# its role. Without taskset, as on macOS, `env` just runs the command.
+PIN_LOAD=(env)
+PIN_SUBGRAPHS=(env)
+PIN_GATEWAY=(env)
+# Tells the toolkit which CPUs each role has.
+ROLE_CPUS=()
 if $HAS_TASKSET; then
-  [[ -n "${GATEWAY_CPUSET:-}" ]] && echo "Gateway pinned to CPU set: $GATEWAY_CPUSET"
-  [[ -n "${SUBGRAPHS_CPUSET:-}" ]] && echo "Subgraphs pinned to CPU set: $SUBGRAPHS_CPUSET"
-  [[ -n "${LOAD_CPUSET:-}"    ]] && echo "Load gen pinned to CPU set: $LOAD_CPUSET"
+  echo "CPUs: gateway $GATEWAY_CPUSET, subgraphs $SUBGRAPHS_CPUSET, k6 $LOAD_CPUSET"
+  PIN_LOAD=(taskset -c "$LOAD_CPUSET")
+  PIN_SUBGRAPHS=(taskset -c "$SUBGRAPHS_CPUSET")
+  PIN_GATEWAY=(taskset -c "$GATEWAY_CPUSET")
+  ROLE_CPUS=(--gateway-cpus "$GATEWAY_CPUSET" --subgraphs-cpus "$SUBGRAPHS_CPUSET" \
+    --k6-cpus "$LOAD_CPUSET")
   # The Node gateways run on one CPU per process.
   export FORK="${FORK:-$(expand_cpus "$GATEWAY_CPUSET" | wc -l | tr -d ' ')}"
 fi
-# Tells the toolkit which CPUs each role has. Only used when they are pinned.
-ROLE_CPUS=(--gateway-cpus "$GATEWAY_CPUSET" --subgraphs-cpus "$SUBGRAPHS_CPUSET" \
-  --k6-cpus "$LOAD_CPUSET")
-
-maybe_taskset() {
-  local cpus="$1"; shift
-  if $HAS_TASKSET && [[ -n "${cpus:-}" ]]; then
-    taskset -c "$cpus" "$@"
-  else
-    [[ -n "${cpus:-}" ]] && echo "WARN: taskset not found; cannot pin to CPUs: $cpus" >&2
-    "$@"
-  fi
-}
-
-set_affinity_group() {
-  local pgid="$1" cpus="$2"
-  [[ -z "${cpus:-}" ]] && return 0
-  ! $HAS_TASKSET && { echo "WARN: taskset not found; skipping gateway pinning" >&2; return 0; }
-  local pids
-  pids="$(pgrep -g "$pgid" || true)"
-  [[ -z "$pids" ]] && return 0
-  while read -r pid; do
-    [[ -z "$pid" ]] && continue
-    taskset -pc "$cpus" "$pid" >/dev/null 2>&1 || true
-  done <<< "$pids"
-}
 
 SUBGRAPHS_PID=""
 GATEWAY_LEADER_PID=""
@@ -210,13 +194,9 @@ start_monitor() {
   if [[ -n "$GATEWAY_PGID" ]]; then
     gateway=(--gateway-pgid "$GATEWAY_PGID")
   fi
-  local cmd=("$TOOLKIT" monitor --dir "$dir" "${gateway[@]}" \
-    --subgraphs-pid "$SUBGRAPHS_PID" --k6-pid "$K6_PID" "$@")
-  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
-    # Keep the monitor away from the gateway's CPUs too.
-    cmd=(taskset -c "$LOAD_CPUSET" "${cmd[@]}" "${ROLE_CPUS[@]}")
-  fi
-  "${cmd[@]}" >/dev/null &
+  "${PIN_LOAD[@]}" "$TOOLKIT" monitor --dir "$dir" "${gateway[@]}" \
+    --subgraphs-pid "$SUBGRAPHS_PID" --k6-pid "$K6_PID" "$@" \
+    ${ROLE_CPUS[@]+"${ROLE_CPUS[@]}"} >/dev/null &
   MONITOR_PID=$!
 }
 
@@ -226,7 +206,7 @@ stop_monitor() {
   MONITOR_PID=""
 }
 
-# k6.js logs a capped sample of failed responses as "ERRSAMPLE|<json>" lines.
+# The k6 scripts log a few of the failed responses as "ERRSAMPLE|<json>" lines.
 # Move them to error_responses.jsonl and show the rest of k6's log, shortened.
 # Usage: collect_k6_log <run dir>
 collect_k6_log() {
@@ -281,19 +261,11 @@ if [[ -f "$GATEWAY_DIR/version.txt" ]]; then
 fi
 
 MACHINE_FILE="$RESULT_DIR/machine.json"
-if $HAS_TASKSET; then
-  "$TOOLKIT" machine "$MACHINE_FILE" "${ROLE_CPUS[@]}"
-else
-  "$TOOLKIT" machine "$MACHINE_FILE"
-fi
+"$TOOLKIT" machine "$MACHINE_FILE" ${ROLE_CPUS[@]+"${ROLE_CPUS[@]}"}
 
 echo "Starting subgraphs ..."
-subgraphs_cmd=(env PORT=4200 SUBGRAPH_CACHE="$SUBGRAPH_CACHE" \
-  SUBGRAPH_DELAY_MS="$SUBGRAPH_DELAY_MS" "$SCRIPT_DIR/target/release/subgraphs")
-if $HAS_TASKSET && [[ -n "$SUBGRAPHS_CPUSET" ]]; then
-  subgraphs_cmd=("taskset" "-c" "$SUBGRAPHS_CPUSET" "${subgraphs_cmd[@]}")
-fi
-"${subgraphs_cmd[@]}" >"$SCRIPT_DIR/subgraphs.log" 2>&1 &
+PORT=4200 SUBGRAPH_CACHE="$SUBGRAPH_CACHE" SUBGRAPH_DELAY_MS="$SUBGRAPH_DELAY_MS" \
+  "${PIN_SUBGRAPHS[@]}" "$SCRIPT_DIR/target/release/subgraphs" >"$SCRIPT_DIR/subgraphs.log" 2>&1 &
 SUBGRAPHS_PID=$!
 
 SUBGRAPHS_READY=false
@@ -316,10 +288,7 @@ cd "$GATEWAY_DIR"
 
 echo "Starting gateway: $GATEWAY_NAME ..."
 # Build the startup command, using setsid for process group management if available.
-start_cmd=("./run.sh")
-if $HAS_TASKSET && [[ -n "${GATEWAY_CPUSET:-}" ]]; then
-    start_cmd=("taskset" "-c" "${GATEWAY_CPUSET}" "${start_cmd[@]}")
-fi
+start_cmd=("${PIN_GATEWAY[@]}" ./run.sh)
 if $HAS_SETSID; then
     start_cmd=("setsid" "${start_cmd[@]}")
 fi
@@ -341,11 +310,6 @@ fi
 if $HAS_SETSID && [[ -z "$GATEWAY_PGID" ]]; then
   echo "Error: failed to determine PGID even with setsid. Gateway might have crashed."
   exit 1
-fi
-
-# (Optional) pin gateway group to dedicated cores
-if [[ -n "$GATEWAY_PGID" ]]; then
-    set_affinity_group "$GATEWAY_PGID" "${GATEWAY_CPUSET}"
 fi
 
 echo "Waiting for the gateway to serve GraphQL ..."
@@ -373,23 +337,18 @@ fi
 if [[ "$MODE" == planning* ]]; then
   cool_down
   echo "Query planning benchmark ..."
-  planning_cmd=(k6 run --address "$K6_API_ADDR" -e SUMMARY_PATH="$RESULT_DIR" \
-    -e PLANNING_SCENARIO="$PLANNING_SCENARIO" "$SCRIPT_DIR/k6-planning.js")
-  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
-    planning_cmd=("taskset" "-c" "$LOAD_CPUSET" "${planning_cmd[@]}")
-  fi
-  "${planning_cmd[@]}" &
+  "${PIN_LOAD[@]}" k6 run --address "$K6_API_ADDR" \
+    --log-output "file=$RESULT_DIR/k6_console.log" --log-format raw \
+    -e SUMMARY_PATH="$RESULT_DIR" -e PLANNING_SCENARIO="$PLANNING_SCENARIO" \
+    "$SCRIPT_DIR/k6-planning.js" &
   K6_PID=$!
 
   start_monitor "$RESULT_DIR"
 
   planning_exit=0
-  if wait "$K6_PID"; then
-    planning_exit=0
-  else
-    planning_exit=$?
-  fi
+  wait "$K6_PID" || planning_exit=$?
   stop_monitor
+  collect_k6_log "$RESULT_DIR"
   "$TOOLKIT" usage "$RESULT_DIR" "$MACHINE_FILE"
   if (( planning_exit != 0 )); then
     exit "$planning_exit"
@@ -404,7 +363,7 @@ fi
 
 # Warmup
 echo "Warmup ($WARMUP_SECONDS s) ..."
-maybe_taskset "${LOAD_CPUSET}" "${K6_LOAD[@]}" -e MODE=constant \
+"${PIN_LOAD[@]}" "${K6_LOAD[@]}" -e MODE=constant \
   -e MEASURE_SECONDS="$WARMUP_SECONDS" "$SCRIPT_DIR/k6.js" >/dev/null
 
 # The gateway and the subgraphs keep running between the measured runs.
@@ -418,15 +377,11 @@ for ((run = 1; run <= BENCH_RUNS; run++)); do
   curl -fsS -X POST http://127.0.0.1:4200/_cache/reset >/dev/null
 
   # Run k6 in the background so its CPU and RSS can be sampled.
-  load_cmd=("${K6_LOAD[@]}" --address "$K6_API_ADDR" \
+  "${PIN_LOAD[@]}" "${K6_LOAD[@]}" --address "$K6_API_ADDR" \
     --log-output "file=$RUN_DIR/k6_console.log" --log-format raw \
     -e SUMMARY_PATH="$RUN_DIR" -e MODE="$MODE" \
     -e MEASURE_SECONDS="$MEASURE_SECONDS" -e BENCH_RATE="$BENCH_RATE" \
-    -e SUBGRAPH_DELAY_MS="$SUBGRAPH_DELAY_MS" "$SCRIPT_DIR/k6.js")
-  if $HAS_TASKSET && [[ -n "$LOAD_CPUSET" ]]; then
-    load_cmd=(taskset -c "$LOAD_CPUSET" "${load_cmd[@]}")
-  fi
-  "${load_cmd[@]}" &
+    -e SUBGRAPH_DELAY_MS="$SUBGRAPH_DELAY_MS" "$SCRIPT_DIR/k6.js" &
   K6_PID=$!
 
   start_monitor "$RUN_DIR" --k6-api "$K6_API_ADDR"
