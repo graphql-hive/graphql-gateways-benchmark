@@ -288,7 +288,7 @@ function runChartSpec(directory: string): vl.TopLevelSpec | null {
     resolve: { scale: { color: "independent" } },
     vconcat: [
       lines("Requests/s", points(load, "RPS", "requests/s")),
-      lines("Duration (ms)", points(load, "P95_ms", "p95")),
+      lines("Duration (ms)", points(load, "Avg_ms", "average")),
       lines("CPUs busy (%)", [
         ...points(resources, "Gateway_Busy", "gateway"),
         ...points(resources, "Subgraphs_Busy", "subgraphs"),
@@ -763,21 +763,6 @@ async function generateReport(resultsPath: string) {
 
   const markdown = markdownLines.join("\n");
   writeFileSync(`${mode}_result.md`, markdown);
-
-  // The website draws these two.
-  if (mode === "constant" || mode === "stress") {
-    const files = validReportsData.map((v) => ({
-      name: v.name,
-      lines: readFileSync(join(v.path, "data.csv"), "utf8").trim().split("\n"),
-    }));
-    const csv = [
-      `Gateway,${files[0].lines[0]}`,
-      ...files.flatMap(({ name, lines }) =>
-        lines.slice(1).map((line) => `${name},${line}`)
-      ),
-    ].join("\n");
-    writeFileSync(join(__dirname, "..", "website", `${mode}-data.csv`), csv);
-  }
 }
 
 generateReport(process.argv[2]).catch((e) => {

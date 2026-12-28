@@ -52,7 +52,7 @@ jobs:
         uses: the-guild-org/shared-config/setup@v1
         with:
           node-version-file: .node-version
-          # The install scripts would download Chrome, which nothing here uses.
+          # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
       # Built once by build.template.yaml: subgraphs, toolkit and Apollo Router v3.
@@ -98,6 +98,10 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          # Another part of the same workflow run may have committed its results
+          # to website/results.json. Without a commit, the default is right.
+          ref: ${{ inputs.commit && github.ref_name || '' }}
 
       - name: download results
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -115,7 +119,7 @@ jobs:
         uses: the-guild-org/shared-config/setup@v1
         with:
           node-version-file: .node-version
-          # The install scripts would download Chrome, which nothing here uses.
+          # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
       - name: apply patches
@@ -156,13 +160,13 @@ jobs:
           name: report-${{ inputs.name }}
           path: |
             report.md
-            website/*-data.csv
+            website/results.json
 
       - name: commit the reports
         if: inputs.commit && needs.bench.result == 'success'
         uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
         with:
-          add: "*_result.md website/*-data.csv"
+          add: "*_result.md website/results.json"
           message: "Update results: ${{ inputs.modes }}"
           pull: "--rebase --autostash"
           author_email: github-actions@github.com

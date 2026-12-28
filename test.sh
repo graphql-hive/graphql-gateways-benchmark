@@ -445,6 +445,6 @@ done
 echo ""
 echo "Summary:"
 # Copies the median run's files here and writes runs.json.
-"$TOOLKIT" aggregate "$RESULT_DIR"
+"$TOOLKIT" aggregate "$RESULT_DIR" "$WARMUP_SECONDS"
 
 echo "Test for gateway '$GATEWAY_NAME' completed successfully."

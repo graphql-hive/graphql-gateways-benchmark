@@ -1,6 +1,7 @@
 mod machine;
 mod monitor;
 mod usage;
+mod website;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -116,12 +117,14 @@ fn main() {
                 .as_ref(),
         );
     } else if &args[1] == "aggregate" {
-        aggregate(&args[2]);
+        aggregate(&args[2], args.get(3).and_then(|s| s.parse().ok()));
     } else if &args[1] == "summary" {
         summary(
             args.get(2).map(|s| s.as_str()).unwrap_or("results"),
             args.get(3..).unwrap_or_default(),
         );
+    } else if &args[1] == "website" {
+        exit_on_error(website::run(Path::new(&args[2]), Path::new(&args[3])));
     } else if &args[1] == "smoke" {
         smoke(&args[2], &args[3..]);
     } else if &args[1] == "planning-report" {
@@ -140,8 +143,9 @@ fn main() {
         eprintln!("Usage: cargo run -p toolkit machine <machine.json> [--gateway-cpus <list>] [--subgraphs-cpus <list>] [--k6-cpus <list>]");
         eprintln!("Usage: cargo run -p toolkit usage <run-dir> [machine.json]");
         eprintln!("Usage: cargo run -p toolkit report <run-dir> [machine.json]");
-        eprintln!("Usage: cargo run -p toolkit aggregate <result-dir>");
+        eprintln!("Usage: cargo run -p toolkit aggregate <result-dir> [warmup-seconds]");
         eprintln!("Usage: cargo run -p toolkit summary [results-dir] [mode]...");
+        eprintln!("Usage: cargo run -p toolkit website <results-dir> <results.json>");
         eprintln!("Usage: cargo run -p toolkit smoke <results-dir> <gateway>...");
         eprintln!("Usage: cargo run -p toolkit planning-report <result-dir> [default|large]");
         eprintln!("Usage: cargo run -p toolkit planning-summary [dir] [default|large]");
@@ -230,6 +234,7 @@ struct RunSummary {
 /// All measured runs of one gateway (runs.json).
 #[derive(Serialize, Deserialize)]
 struct RunsReport {
+    warmup_seconds: Option<u64>,
     measured_runs: usize,
     /// "rps", or "p95" at a fixed rate, where the RPS is always the same.
     median_by: String,
@@ -256,7 +261,7 @@ fn read_version(gateway_dir: &std::path::Path) -> Option<String> {
 /// result directory, so everything that reads data.csv, k6_summary.*
 /// or stats.json from there sees one real run. Writes the spread across all
 /// runs to runs.json.
-fn aggregate(result_dir: &str) {
+fn aggregate(result_dir: &str, warmup_seconds: Option<u64>) {
     let result_dir = std::path::Path::new(result_dir);
     let runs_dir = result_dir.join("runs");
     let mut runs: Vec<RunSummary> = Vec::new();
@@ -357,6 +362,7 @@ fn aggregate(result_dir: &str) {
     median.bottleneck.print();
 
     let report = RunsReport {
+        warmup_seconds,
         measured_runs: runs.len(),
         median_by: if fixed_rate { "p95" } else { "rps" }.to_string(),
         median_run: median.run,
@@ -420,23 +426,39 @@ struct LoadResult {
     machine: Option<Machine>,
 }
 
+/// The results of `<results-dir>/<mode>/`. Best first: by p95 at a fixed rate, by
+/// RPS otherwise. Gateways with failed requests go last, because failing is fast.
+fn load_results(dir: &Path) -> Vec<LoadResult> {
+    let mut results: Vec<LoadResult> = gateway_dirs(dir)
+        .into_iter()
+        .filter_map(|(gateway, dir)| {
+            Some(LoadResult {
+                gateway,
+                stats: read_json(&dir.join("stats.json"))?,
+                runs: read_json(&dir.join("runs.json"))?,
+                machine: Machine::read(&dir.join("machine.json")),
+            })
+        })
+        .collect();
+    results.sort_by(|a, b| {
+        (a.stats.success_rate < 1.0)
+            .cmp(&(b.stats.success_rate < 1.0))
+            .then(if a.stats.load.rate.is_some() {
+                a.stats.p95.total_cmp(&b.stats.p95)
+            } else {
+                b.stats.rps.total_cmp(&a.stats.rps)
+            })
+    });
+    results
+}
+
 /// Prints the results of some modes, or of all of them.
 fn summary(results_dir: &str, modes: &[String]) {
     let results_dir = Path::new(results_dir);
     let wanted = |mode: &str| modes.is_empty() || modes.iter().any(|m| m == mode);
     let mut found = false;
     for (mode, title) in LOAD_MODES.into_iter().filter(|(mode, _)| wanted(mode)) {
-        let results: Vec<LoadResult> = gateway_dirs(&results_dir.join(mode))
-            .into_iter()
-            .filter_map(|(gateway, dir)| {
-                Some(LoadResult {
-                    gateway,
-                    stats: read_json(&dir.join("stats.json"))?,
-                    runs: read_json(&dir.join("runs.json"))?,
-                    machine: Machine::read(&dir.join("machine.json")),
-                })
-            })
-            .collect();
+        let results = load_results(&results_dir.join(mode));
         if !results.is_empty() {
             found = true;
             println!("## {title} (mode={mode})\n");
@@ -461,10 +483,7 @@ fn summary(results_dir: &str, modes: &[String]) {
     }
 }
 
-/// Best first: by p95 at a fixed rate, by RPS otherwise. Gateways with failed
-/// requests go last, because failing is fast.
-fn print_load_table(mut results: Vec<LoadResult>) {
-    let fixed_rate = results[0].stats.load.rate.is_some();
+fn print_load_table(results: Vec<LoadResult>) {
     let settings = results[0].stats.load.settings();
     println!("{settings}.\n");
     if let Some(machine) = results
@@ -477,16 +496,6 @@ fn print_load_table(mut results: Vec<LoadResult>) {
             machine.not_pinned_reason()
         );
     }
-
-    results.sort_by(|a, b| {
-        (a.stats.success_rate < 1.0)
-            .cmp(&(b.stats.success_rate < 1.0))
-            .then(if fixed_rate {
-                a.stats.p95.total_cmp(&b.stats.p95)
-            } else {
-                b.stats.rps.total_cmp(&a.stats.rps)
-            })
-    });
 
     println!("| Gateway | Version | RPS | p50 (ms) | p95 (ms) | p99 (ms) | CPU per request (ms) | Memory (max MB) | Success (%) | Ranked | Limited by | Runs | CV (%) |");
     println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");

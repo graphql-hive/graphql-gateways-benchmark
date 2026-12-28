@@ -43,7 +43,7 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 
 ## Project Structure
 
-- `gateways/`: Contains subdirectories for each gateway to be benchmarked. Each gateway needs an `install.sh` to set up dependencies and a `run.sh` to start the server.
+- `gateways/`: Contains subdirectories for each gateway to be benchmarked. Each gateway needs an `install.sh` to set up dependencies, a `run.sh` to start the server, and a `gateway.json` with its name and repository for the [website](#website). The name has to be the one in the [federation audit](https://the-guild.dev/graphql/hive/federation-gateway-audit).
 - `toolkit/`: A Rust crate with a command-line tool to process and summarize benchmark results.
 - `subgraphs/`: Contains the Rust source for the GraphQL subgraphs used for testing.
 - `k6.js`: The k6 script for load testing.
@@ -53,6 +53,8 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 - `test.sh`: Runs one scenario for one gateway.
 - `profiles/`: Which CPUs each role gets on a certain machine (see [CPUs per role](#cpus-per-role)).
 - `bench.sh`: Runs several scenarios and gateways, and prints the results. `make bench` calls it.
+- `scripts/report.sh`: Turns results into the reports and the website's data.
+- `website/`: The [website](#website).
 - `scripts/doctor.sh`: Checks the machine. `make doctor` calls it.
 - `results/`: The results, in `<mode>/<gateway>/`. Not in git.
 - `.k6-version`: The k6 version of the published results.
@@ -114,11 +116,26 @@ The run with the median RPS is the result, or the one with the median p95 in `ra
 - `runs/<n>/` has the files of every run: `data.csv`, `resources.csv`, `k6_summary.json`, `k6_summary.txt`, `stats.json` and `subgraph_cache.json`.
 - The same files next to `runs/` are copies from the median run.
 - `runs.json` has the gateway version, the median, best and worst RPS, and the CV: the standard deviation across the runs, relative to the median. If two gateways differ by less than their CV, treat them as equal.
+- `data.csv` has the users, requests, average latency, CPU and memory of every second.
 - `error_responses.jsonl` has a few of the failed responses per virtual user, if there were any.
 - `machine.json` has the CPU model, core count, memory, kernel, tool versions and the CPUs each role was pinned to.
 - `gateway_log.txt` is what the gateway printed.
 
 A new test replaces the folder of its scenario and gateway.
+
+## Website
+
+Every number, version and hardware detail on the website comes from `website/results.json`. `./scripts/report.sh results` writes it: it replaces the scenarios that are in `results/`, keeps the others, and adds each run to the history of its scenario. All gateways of a scenario must have run on the same machine, with the same commit and settings; otherwise it stops and says which one differs.
+
+To see your own results on the website:
+
+```bash
+npm install
+./scripts/report.sh results
+npm run dev -w website
+```
+
+Don't commit them. [How to update the published results](HOW-TO-UPDATE-RESULTS.md)
 
 ## What limited a run
 

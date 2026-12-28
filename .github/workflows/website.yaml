@@ -16,11 +16,15 @@ jobs:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
+      - name: check that there are results to publish
+        if: github.event_name == 'workflow_dispatch'
+        run: jq -e '.scenarios | length > 0' website/results.json
+
       - uses: the-guild-org/shared-config/setup@v1
         name: set up env
         with:
           node-version-file: .node-version
-          # The install scripts would download Chrome, which nothing here uses.
+          # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
       - name: apply patches
