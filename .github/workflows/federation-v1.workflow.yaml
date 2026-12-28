@@ -1,149 +1,67 @@
+# The published results: every gateway on the same machine, one after the other.
+# 4 to 6 hours for the load tests and 1 hour for query planning. It ends with a
+# preview of the website; website.yaml publishes it.
 name: federation-v1
+# website.yaml checks this name before it publishes a run.
+run-name: ${{ inputs.gateways || 'all gateways' }} on ${{ inputs.runner }}
 on:
-  pull_request: {}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Only results of benchmark-runner-1 with all gateways can be published
+        type: choice
+        options:
+          - benchmark-runner-1
+          - ubuntu-22.04
+        default: benchmark-runner-1
+      gateways:
+        description: Separated by spaces; empty for all
+        type: string
+        default: ""
 
 concurrency:
-  # we group by event name because we dont want to cancel workflow dispatch runs on pr commits
-  group: federation-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  # Two runs on one machine would disturb each other.
+  group: federation-v1-${{ inputs.runner }}
+  cancel-in-progress: false
 
 jobs:
-  decide-runner:
-    uses: ./.github/workflows/decide-runner.template.yaml
+  build:
+    uses: ./.github/workflows/build.template.yaml
 
-  constant-vus-over-time:
-    needs:
-      - decide-runner
+  benchmark:
+    needs: build
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
-        directory:
-          - apollo-gateway
-          - apollo-router
-          - hive-gateway
-          - hive-gateway-router-runtime
-          - hive-router
-          - cosmo
-          - grafbase
+        include:
+          - name: load
+            modes: constant rate delay stress
+          - name: planning
+            modes: planning planning-large
+    permissions:
+      contents: read
     uses: ./.github/workflows/benchmark.template.yaml
-    with:
-      gateway: ${{ matrix.directory }}
-      vu: 50
-      time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
-      scenarioName: constant-vus-over-time
-      runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 3
-      fork: 2
-      memoryLimit: 6gb
-      mode: constant
-      waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
-
-  constant-vus-over-time-report:
-    needs: constant-vus-over-time
-    uses: ./.github/workflows/report.template.yaml
     secrets: inherit
     with:
-      scenarioName: constant-vus-over-time
+      name: ${{ matrix.name }}
+      modes: ${{ matrix.modes }}
+      gateways: ${{ inputs.gateways }}
+      runner: ${{ inputs.runner }}
+      # Every other runner has a profile with its own name.
+      profile: ${{ inputs.runner == 'ubuntu-22.04' && 'github-hosted' || inputs.runner }}
 
-  # TODO: do we need the delay scenarios?
-  # constant-vus-subgraphs-delay:
-  #   needs:
-  #     - decide-runner
-  #   strategy:
-  #     fail-fast: false
-  #     matrix:
-  #       directory:
-  #         - apollo-gateway
-  #         - apollo-router
-  #         - hive-gateway
-  #         - hive-gateway-router-runtime
-  #         - hive-router
-  #         - cosmo
-  #         - grafbase
-  #   uses: ./.github/workflows/benchmark.template.yaml
-  #   with:
-  #     gateway: ${{ matrix.directory }}
-  #     vu: 50
-  #     time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
-  #     scenarioName: constant-vus-subgraphs-delay
-  #     runner: ${{ needs.decide-runner.outputs.runner }}
-  #     cpuLimit: 3
-  #     fork: 2
-  #     memoryLimit: 6gb
-  #     subgraphDelay: 50
-  #     mode: constant
-  #     waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
-  # constant-vus-subgraphs-delay-report:
-  #   needs: constant-vus-subgraphs-delay
-  #   uses: ./.github/workflows/report.template.yaml
-  #   secrets: inherit
-  #   with:
-  #     scenarioName: constant-vus-subgraphs-delay
-  # constant-vus-subgraphs-delay-resources:
-  #   needs:
-  #     - decide-runner
-  #   strategy:
-  #     fail-fast: false
-  #     matrix:
-  #       directory:
-  #         - apollo-gateway
-  #         - apollo-router
-  #         - hive-gateway
-  #         - hive-gateway-router-runtime
-  #         - hive-router
-  #         - cosmo
-  #         - grafbase
-  #   uses: ./.github/workflows/benchmark.template.yaml
-  #   with:
-  #     gateway: ${{ matrix.directory }}
-  #     vu: 50
-  #     time: ${{ github.event_name == 'pull_request' && '30s' || '60s' }}
-  #     scenarioName: constant-vus-subgraphs-delay-resources
-  #     runner: ${{ needs.decide-runner.outputs.runner }}
-  #     cpuLimit: 4
-  #     fork: 3
-  #     memoryLimit: 8gb
-  #     subgraphDelay: 50
-  #     mode: constant
-  #     waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
-  # constant-vus-subgraphs-delay-resources-report:
-  #   needs: constant-vus-subgraphs-delay-resources
-  #   uses: ./.github/workflows/report.template.yaml
-  #   secrets: inherit
-  #   with:
-  #     scenarioName: constant-vus-subgraphs-delay-resources
-
-  ramping-vus:
-    needs:
-      - decide-runner
-    strategy:
-      fail-fast: false
-      matrix:
-        directory:
-          - apollo-gateway
-          - apollo-router
-          - hive-gateway
-          - hive-gateway-router-runtime
-          - hive-router
-          - cosmo
-          - grafbase
-    uses: ./.github/workflows/benchmark.template.yaml
-    with:
-      gateway: ${{ matrix.directory }}
-      vu: 500
-      time: 60s
-      scenarioName: ramping-vus
-      runner: ${{ needs.decide-runner.outputs.runner }}
-      cpuLimit: 4
-      fork: 3
-      memoryLimit: 8gb
-      mode: stress
-      waitForUrl: ${{ startsWith(matrix.directory, 'hive-gateway') && 'http://localhost:4000/healthcheck' || '' }}
-
-  ramping-vus-report:
-    needs: ramping-vus
-    uses: ./.github/workflows/report.template.yaml
+  website:
+    needs: [build, benchmark]
+    # Also when a gateway failed, for the results of the others.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      pull-requests: write
+    uses: ./.github/workflows/website.yaml
     secrets: inherit
     with:
-      scenarioName: ramping-vus
+      preview: true

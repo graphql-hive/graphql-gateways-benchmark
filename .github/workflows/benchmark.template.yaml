@@ -1,43 +1,46 @@
+# Runs bench.sh in one job, so on one machine, and reports the results: in the
+# summary of the workflow run, and as a comment on a pull request. The caller has
+# to allow the latter with `pull-requests: write`. website.yaml uses the artifact
+# with the results.
 on:
   workflow_call:
     inputs:
-      scenarioName:
+      name:
+        description: Unique in the workflow run
         type: string
         required: true
+      modes:
+        description: Modes of test.sh, separated by spaces
+        type: string
+        required: true
+      gateways:
+        description: Separated by spaces; empty for all
+        type: string
+        default: ""
       runner:
         type: string
         required: true
-      mode:
+      profile:
+        description: Name of the file in profiles/ with the CPUs of each role
         type: string
         required: true
-      gateway:
-        type: string
-        required: true
-      vu:
+      runs:
+        description: Measured runs of the load tests; the median is reported
         type: number
-        required: true
-      time:
-        type: string
-        required: true
-      cpuLimit:
-        type: string
-        required: true
-      memoryLimit:
-        type: string
-        required: true
-      subgraphDelay:
+        default: 5
+      seconds:
+        description: Duration of each measured run
         type: number
-        default: 0
-      fork:
-        type: number
-        required: true
-      waitForUrl:
-        type: string
+        default: 60
 
 jobs:
-  test:
-    runs-on: ${{ startsWith(inputs.runner, '{') && fromJSON(inputs.runner) || inputs.runner }}
-    name: ${{ inputs.gateway }}
+  bench:
+    runs-on: ${{ inputs.runner }}
+    name: bench
+    # All load tests take up to 6 hours, with the longest cooldowns.
+    timeout-minutes: 480
+    permissions:
+      contents: read
     steps:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -46,67 +49,105 @@ jobs:
         uses: the-guild-org/shared-config/setup@v1
         with:
           node-version-file: .node-version
-          # `--ignore-scripts` disables ALL package install hooks, including
-          # `puppeteer`'s bundled `install.mjs` which downloads Chrome,
-          # chrome-headless-shell, and Firefox in parallel and races with
-          # whichever explicit install runs after. With scripts disabled we
-          # then drive the Chrome install + patch-package ourselves below,
-          # serially and with full log visibility.
+          # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
-      - name: install chrome and apply patches
-        run: |
-          ./scripts/install-chrome.sh
-          npx patch-package
-
-      - name: setup rust
-        uses: actions-rs/toolchain@16499b5e05bf2e26879000db0c1d13f7e13fa3af # v1
+      # Built once by build.template.yaml: subgraphs, toolkit and Apollo Router v3.
+      - name: download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          profile: minimal
-          toolchain: stable
-          override: true
+          name: binaries
+          path: target/release
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - run: chmod +x target/release/subgraphs target/release/toolkit target/release/apollo-router-v3
 
-      - name: run subgraphs
-        run: |
-          make run-subgraphs &
-        env:
-          SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
+      - id: versions
+        run: echo "k6=$(cat .k6-version)" >> "$GITHUB_OUTPUT"
 
       - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
-
-      - name: install
-        run: ./install.sh
-        working-directory: gateways/${{ inputs.gateway }}
-
-      - name: Run Metrics Services
-        run: ./scripts/setup-metrics.sh
-
-      - name: wait for subgraphs
-        uses: iFaxity/wait-on-action@main
         with:
-          resource: http://localhost:4200/health
+          k6-version: ${{ steps.versions.outputs.k6 }}
 
-      - name: run benchmark (${{ inputs.time }})
-        timeout-minutes: 600
-        run: make test gateway=${{ inputs.gateway }} mode=${{ inputs.mode }}
+      # Also installs the gateways.
+      - name: benchmark
+        run: ./bench.sh $GATEWAYS
         env:
-          BENCH_VUS: ${{ inputs.vu }}
-          BENCH_OVER_TIME: ${{ inputs.time }}
-          MEM_LIMIT: ${{ inputs.memoryLimit }}
-          CPU_LIMIT: ${{ inputs.cpuLimit }}
-          FORK: ${{ inputs.fork }}
-          WAIT_FOR_URL: ${{ inputs.waitForUrl }}
+          GATEWAYS: ${{ inputs.gateways }}
+          BENCH_MODES: ${{ inputs.modes }}
+          BENCH_RUNS: ${{ inputs.runs }}
+          MEASURE_SECONDS: ${{ inputs.seconds }}
+          BENCH_PROFILE: ${{ inputs.profile }}
+          SKIP_NPM_INSTALL: 1
+          SKIP_BUILD: 1
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
-        if: always()
+        if: ${{ !cancelled() }}
         with:
-          name: ${{ inputs.scenarioName }}_${{ inputs.gateway }}
-          path: |
-            gateways/${{ inputs.gateway }}/k6_summary.json
-            gateways/${{ inputs.gateway }}/k6_summary.txt
-            gateways/${{ inputs.gateway }}/gateway_log.txt
-            gateways/${{ inputs.gateway }}/*.png
-            gateways/${{ inputs.gateway }}/data.csv
-            gateways/${{ inputs.gateway }}/stats.json
+          name: results-${{ inputs.name }}
+          path: results/
+          # For "Re-run failed jobs".
+          overwrite: true
+
+  report:
+    needs: bench
+    # Also when a gateway failed, for the results of the others.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    name: report
+    steps:
+      - name: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: download results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: results-${{ inputs.name }}
+          path: results
+
+      - name: download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: binaries
+          path: target/release
+
+      - name: setup node
+        uses: the-guild-org/shared-config/setup@v1
+        with:
+          node-version-file: .node-version
+          # Nothing here needs the install scripts of the dependencies.
+          install-command: npm install --ignore-scripts
+
+      - name: generate reports
+        run: |
+          chmod +x target/release/toolkit
+          ./scripts/report.sh results
+          for mode in $MODES; do
+            if [ -f "${mode}_result.md" ]; then
+              cat "${mode}_result.md"
+              echo
+            fi
+          done > report.md
+          if [ "$BENCH_RESULT" != success ]; then
+            printf '\n> ⚠️ At least one test failed, so results are missing. See the "benchmark" step of the [workflow run](%s).\n' "$RUN_URL" >> report.md
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+        env:
+          MODES: ${{ inputs.modes }}
+          BENCH_RESULT: ${{ needs.bench.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CF_IMAGES_LINK: ${{ secrets.CF_IMAGES_LINK }}
+          CF_IMAGES_TOKEN: ${{ secrets.CF_IMAGES_TOKEN }}
+
+      # The token of a pull request from a fork can't write comments.
+      - name: comment on the pull request
+        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          header: ${{ inputs.name }}
+          path: report.md
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: report-${{ inputs.name }}
+          path: report.md
+          overwrite: true

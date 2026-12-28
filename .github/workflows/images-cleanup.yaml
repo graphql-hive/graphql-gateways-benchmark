@@ -2,8 +2,8 @@ name: 'Images Cleanup'
 
 on:
   schedule:
-    # Run every hour
-    - cron: '0 * * * *'
+    # Every day
+    - cron: '0 3 * * *'
   workflow_dispatch: {}
 
 jobs:

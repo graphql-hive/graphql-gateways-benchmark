@@ -1,40 +1,10 @@
 @import "tailwindcss";
-@import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant fixed (&:is(.layout-fixed *));
 
 .container {
     margin-inline: auto;
-}
-
-.hive-left-top {
-    position: absolute;
-    width: 430px;
-    height: 430px;
-    left: 0;
-    top: 0;
-
-    background: linear-gradient(
-        138.54deg,
-        rgba(255, 255, 255, 0.1) 11.66%,
-        rgba(255, 255, 255, 0.3) 74.87%
-    );
-    transform: rotate(180deg);
-}
-
-.hive-right-bottom {
-    position: absolute;
-    width: 430px;
-    height: 430px;
-    right: -140px;
-    bottom: -140px;
-
-    background: linear-gradient(
-        138.54deg,
-        rgba(255, 255, 255, 0.1) 11.66%,
-        rgba(255, 255, 255, 0.3) 74.87%
-    );
 }
 
 @theme inline {
@@ -74,6 +44,11 @@
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-ring: var(--sidebar-ring);
+    /* The page is always dark. */
+    --color-series: #338ced;
+    --color-series-muted: #6b6b6b;
+    --color-good: #0aac23;
+    --color-warning: #fbb315;
 }
 
 :root {
@@ -216,10 +191,5 @@
     .shadow-lg,
     .shadow-xl {
         box-shadow: none;
-    }
-
-    [data-slot="toggle-group"],
-    [data-slot="toggle-group-item"] {
-        @apply !rounded-none !shadow-none;
     }
 }

@@ -1,40 +1,31 @@
+.PHONY: bench doctor install test website run-subgraphs
+
+# Everything that the published results are made of, for one gateway or all.
+# Usage: make bench [gateway=hive-router] [mode="constant rate"] [quick=1]
+bench:
+	@BENCH_MODES="$(mode)" BENCH_QUICK="$(quick)" ./bench.sh $(gateway)
+
+# Can this machine run the benchmark?
+doctor:
+	@./scripts/doctor.sh
+
+# Usage: make install [gateway=hive-router]
 install:
-	npm install
-	@for dir in ./gateways/*; do \
-		if [ -d $$dir ]; then \
-			echo "Installing $$dir"; \
-			(cd $$dir && ./install.sh); \
-			(cd $$dir && touch k6_summary.json && touch k6_summary.txt); \
-			echo "\n"; \
-		fi; \
-	done
+	@./scripts/install.sh $(gateway)
 
-# Build and run the subgraphs
-run-subgraphs:
-	cargo build --release && ./target/release/subgraphs
-
+# One scenario, one gateway, one run.
 test:
-	@if [ -z "$(gateway)" ]; then \
-		echo "Usage: make test gateway=<gateway_name> mode=<constant|stress>"; \
-		exit 1; \
-	fi
-	@if [ -z "$(mode)" ]; then \
-	    echo "Usage: make test gateway=<gateway_name> mode=<constant|stress>"; \
+	@if [ -z "$(gateway)" ] || [ -z "$(mode)" ]; then \
+		echo "Usage: make test gateway=<gateway_name> mode=<constant|rate|delay|stress|planning|planning-large>"; \
 		exit 1; \
 	fi
 	@./test.sh $(gateway) $(mode)
 
-test-all:
-	@if [ -z "$(mode)" ]; then \
-		echo "Usage: make test-all mode=<constant|stress>"; \
-		exit 1; \
-	fi
-	@for gateway in $(shell ls ./gateways); do \
-		if [ -d ./gateways/$$gateway ]; then \
-			echo "Testing $$gateway"; \
-			make test gateway=$$gateway mode=$(mode) || exit 1; \
-			echo "\n"; \
-		fi; \
-	done
-	cargo run -p toolkit summary
-	cargo run -p toolkit data
+# The website with your own results. Needs `npm install`.
+website:
+	@cargo run -p toolkit website results website/results.json
+	@npm run dev -w website
+
+# Build and run the subgraphs
+run-subgraphs:
+	cargo build --release && ./target/release/subgraphs
