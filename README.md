@@ -53,7 +53,7 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 - `test.sh`: Runs one scenario for one gateway.
 - `profiles/`: Which CPUs each role gets on a certain machine (see [CPUs per role](#cpus-per-role)).
 - `bench.sh`: Runs several scenarios and gateways, and prints the results. `make bench` calls it.
-- `scripts/report.sh`: Turns results into the reports and the website's data.
+- `scripts/report.sh`: Turns results into the reports that CI shows.
 - `website/`: The [website](#website).
 - `scripts/doctor.sh`: Checks the machine. `make doctor` calls it.
 - `results/`: The results, in `<mode>/<gateway>/`. Not in git.
@@ -105,7 +105,7 @@ All of them also work as environment variables, which win over the profile. `mak
 
 ## Pull requests
 
-Every pull request runs all scenarios with all gateways, and gets one comment per scenario with the results. It uses GitHub's own runners, with 3 runs of 30 seconds (60 for `stress`) instead of 5 of 60. The gateways of one scenario run one after the other on the same machine, so you can compare them with each other. Don't compare them with another scenario, pull request or the published results: those may come from a different CPU.
+Every pull request runs all scenarios with all gateways, and gets one comment per scenario with the results. At the end, another comment links a preview of the website with them. It uses GitHub's own runners, with 3 runs of 30 seconds (60 for `stress`) instead of 5 of 60. The gateways of one scenario run one after the other on the same machine, so you can compare them with each other. Don't compare them with another scenario, pull request or the published results: those may come from a different CPU.
 
 ## Repeated runs
 
@@ -125,17 +125,16 @@ A new test replaces the folder of its scenario and gateway.
 
 ## Website
 
-Every number, version and hardware detail on the website comes from `website/results.json`. `./scripts/report.sh results` writes it: it replaces the scenarios that are in `results/`, keeps the others, and adds each run to the history of its scenario. All gateways of a scenario must have run on the same machine, with the same commit and settings; otherwise it stops and says which one differs.
-
 To see your own results on the website:
 
 ```bash
 npm install
-./scripts/report.sh results
-npm run dev -w website
+make website
 ```
 
-Don't commit them. [How to update the published results](HOW-TO-UPDATE-RESULTS.md)
+Every number, version and hardware detail comes from `website/results.json`, which this writes from `results/`. All gateways of a scenario must have run on the same machine, with the same commit and settings; otherwise it stops and says which one differs.
+
+No results are in git. The [published results](https://federation-gateway-benchmark.pages.dev/results.json) and their history are a file of the website, and every new run is added to it. [How to publish new results](HOW-TO-UPDATE-RESULTS.md)
 
 ## What limited a run
 

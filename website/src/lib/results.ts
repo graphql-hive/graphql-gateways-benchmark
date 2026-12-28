@@ -1,6 +1,11 @@
-import data from "../../results.json";
-
 // Written by `toolkit website` (toolkit/website.rs), which describes the fields.
+// It is not in git; without it, the page says that there are no results.
+const [data] = Object.values(
+  import.meta.glob<{ scenarios: unknown[] }>("../../results.json", {
+    eager: true,
+    import: "default",
+  })
+);
 
 export interface Machine {
   run_url: string | null;
@@ -119,7 +124,7 @@ export interface PlanningScenario extends ScenarioBase {
 
 export type Scenario = LoadScenario | PlanningScenario;
 
-export const scenarios = data.scenarios as unknown as Scenario[];
+export const scenarios = (data?.scenarios ?? []) as Scenario[];
 
 export const REPOSITORY =
   "https://github.com/graphql-hive/graphql-gateways-benchmark";

@@ -1,4 +1,5 @@
-# The full benchmark for a pull request, with one comment per scenario.
+# The full benchmark for a pull request, with one comment per scenario and a
+# preview of the website.
 #
 # Every scenario runs all gateways one after the other on one machine, so the
 # gateways in a comment can be compared. Another scenario, or another run, can
@@ -43,3 +44,19 @@ jobs:
       # the time, so it needs a longer run.
       runs: 3
       seconds: ${{ matrix.mode == 'stress' && 60 || 30 }}
+
+  # A preview of the website with these results.
+  website:
+    needs: [build, benchmark]
+    # Also when a gateway failed, for the results of the others. Pull requests
+    # from forks can't deploy.
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      pull-requests: write
+    uses: ./.github/workflows/website.yaml
+    secrets: inherit
+    with:
+      preview: true

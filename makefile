@@ -1,4 +1,4 @@
-.PHONY: bench doctor install test run-subgraphs
+.PHONY: bench doctor install test website run-subgraphs
 
 # Everything that the published results are made of, for one gateway or all.
 # Usage: make bench [gateway=hive-router] [mode="constant rate"] [quick=1]
@@ -20,6 +20,11 @@ test:
 		exit 1; \
 	fi
 	@./test.sh $(gateway) $(mode)
+
+# The website with your own results. Needs `npm install`.
+website:
+	@cargo run -p toolkit website results website/results.json
+	@npm run dev -w website
 
 # Build and run the subgraphs
 run-subgraphs:

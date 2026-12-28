@@ -42,7 +42,8 @@ jobs:
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: binaries
-          retention-days: 1
+          # As long as it should be possible to use "Re-run failed jobs".
+          retention-days: 7
           path: |
             target/release/subgraphs
             target/release/toolkit

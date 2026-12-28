@@ -1,11 +1,14 @@
 # The published results: every gateway on the same machine, one after the other.
-# About 4 hours for the load tests and 1 hour for query planning.
+# About 4 hours for the load tests and 1 hour for query planning. It ends with a
+# preview of the website; website.yaml publishes it.
 name: federation-v1
+# website.yaml checks this name before it publishes a run.
+run-name: ${{ inputs.gateways || 'all gateways' }} on ${{ inputs.runner }}
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Only results of benchmark-runner-1 with all gateways are committed
+        description: Only results of benchmark-runner-1 with all gateways can be published
         type: choice
         options:
           - benchmark-runner-1
@@ -38,7 +41,7 @@ jobs:
           - name: planning
             modes: planning planning-large
     permissions:
-      contents: write
+      contents: read
     uses: ./.github/workflows/benchmark.template.yaml
     secrets: inherit
     with:
@@ -48,4 +51,17 @@ jobs:
       runner: ${{ inputs.runner }}
       # Every other runner has a profile with its own name.
       profile: ${{ inputs.runner == 'ubuntu-22.04' && 'github-hosted' || inputs.runner }}
-      commit: ${{ inputs.runner == 'benchmark-runner-1' && inputs.gateways == '' }}
+
+  website:
+    needs: [build, benchmark]
+    # Also when a gateway failed, for the results of the others.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      pull-requests: write
+    uses: ./.github/workflows/website.yaml
+    secrets: inherit
+    with:
+      preview: true

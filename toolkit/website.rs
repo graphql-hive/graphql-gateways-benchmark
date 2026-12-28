@@ -1,8 +1,8 @@
 //! `toolkit website`: writes results.json, where every number on the website
 //! comes from.
 //!
-//! It replaces the scenarios that are in the results directory and keeps the
-//! others, because the load tests and query planning are published separately.
+//! It replaces the scenarios that are in the results directory, but keeps their
+//! history and the other scenarios.
 
 use std::path::Path;
 

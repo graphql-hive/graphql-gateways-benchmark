@@ -1,7 +1,7 @@
 # Runs bench.sh in one job, so on one machine, and reports the results: in the
-# summary of the workflow run, as a comment on a pull request, and in the
-# repository if `commit` is set. The caller has to allow the last two with
-# `pull-requests: write` and `contents: write`.
+# summary of the workflow run, and as a comment on a pull request. The caller has
+# to allow the latter with `pull-requests: write`. website.yaml uses the artifact
+# with the results.
 on:
   workflow_call:
     inputs:
@@ -32,10 +32,6 @@ on:
         description: Duration of each measured run
         type: number
         default: 60
-      commit:
-        description: Commit the reports if every test passed
-        type: boolean
-        default: false
 
 jobs:
   bench:
@@ -88,6 +84,8 @@ jobs:
         with:
           name: results-${{ inputs.name }}
           path: results/
+          # For "Re-run failed jobs".
+          overwrite: true
 
   report:
     needs: bench
@@ -98,10 +96,6 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        with:
-          # Another part of the same workflow run may have committed its results
-          # to website/results.json. Without a commit, the default is right.
-          ref: ${{ inputs.commit && github.ref_name || '' }}
 
       - name: download results
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -130,8 +124,7 @@ jobs:
           chmod +x target/release/toolkit
           ./scripts/report.sh results
           for mode in $MODES; do
-            # Without results, the <mode>_result.md here is the published one.
-            if [ -d "results/$mode" ]; then
+            if [ -f "${mode}_result.md" ]; then
               cat "${mode}_result.md"
               echo
             fi
@@ -158,17 +151,5 @@ jobs:
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: report-${{ inputs.name }}
-          path: |
-            report.md
-            website/results.json
-
-      - name: commit the reports
-        if: inputs.commit && needs.bench.result == 'success'
-        uses: EndBug/add-and-commit@a94899bca583c204427a224a7af87c02f9b325d5 # v9
-        with:
-          add: "*_result.md website/results.json"
-          message: "Update results: ${{ inputs.modes }}"
-          pull: "--rebase --autostash"
-          author_email: github-actions@github.com
-          author_name: github-actions
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          path: report.md
+          overwrite: true

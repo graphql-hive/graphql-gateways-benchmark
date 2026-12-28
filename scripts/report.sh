@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Writes a <mode>_result.md for every scenario in a results directory, and updates
-# these scenarios in website/results.json.
+# Writes a <mode>_result.md for every scenario in a results directory.
 # Usage: ./scripts/report.sh [results-dir]
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -39,5 +38,3 @@ if [[ -d "$RESULTS/planning-large" ]]; then
     planning_report planning-large large
   } > planning-large_result.md
 fi
-
-./target/release/toolkit website "$RESULTS" website/results.json

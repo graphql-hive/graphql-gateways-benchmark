@@ -1,30 +1,19 @@
-## How to update the results?
+## How to publish new results?
 
-Because of the limitations, GitHub Actions cannot push directly to `main`.
-So first let's create a new branch from `main`, `update-results`. So that the Action can push the updated results to that branch.
+1. Run [federation-v1](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) on `main`. Leave `runner` and `gateways` as they are. It takes about 5 hours.
+2. Open the preview of the website. The link is in the summary of the run.
+3. Run [website](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/website.yaml) on `main`, with `run` set to the ID of the run: the number in its URL, also in its summary. The first time, also select `fresh`.
 
-```bash
-git checkout main
-git pull origin main
-git checkout -b update-results
-```
+This updates [the-guild.dev/graphql/hive/federation-gateway-performance](https://the-guild.dev/graphql/hive/federation-gateway-performance). Nothing is committed.
 
-Then push it to the remote:
+Runs with another runner or only some gateways get a preview too, but can't be published. The same is true if a test failed: use `Re-run failed jobs` within 7 days, which only repeats the load tests or query planning, whichever failed.
 
-```bash
-git push -u origin update-results
-```
+If you start another run meanwhile, it waits. A third one replaces the one that waits.
 
-Then go to [federation-v1 Action](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) and click `Run workflow`, select the `update-results` branch and run it.
+## How to deploy a change to the website?
 
-Leave `runner` and `gateways` as they are. The workflow runs all gateways one after the other on `benchmark-runner-1`, which takes about 5 hours: 4 for the load tests and 1 for query planning. If you start another run meanwhile, it waits. A third one replaces the one that waits.
+Merge it to `main` and run [website](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/website.yaml) there, without a `run`. It keeps the published results. On another branch, it deploys a preview to `<branch>.federation-gateway-benchmark.pages.dev` instead.
 
-The workflow commits a `<mode>_result.md` per scenario and `website/results.json`, where all numbers on the website come from, first for the load tests and later for query planning. If a test of one of these two parts fails, that part is not committed, so check that both commits are there. If you chose another runner or some of the gateways, nothing is committed. In any case, the report is in the summary of the workflow run, and all files are in its artifacts.
+## Where are the results?
 
-After the workflow is done, create a Pull Request from `update-results` to `main` and merge it.
-
-> The pull request runs the benchmark again, on GitHub's own runners and with fewer and shorter runs, and comments the results. Expect other numbers there, and keep the committed ones.
-
-## How to deploy the updated website?
-
-After merging the updated results to `main`, you can deploy the updated website by running [website Action](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/website.yaml) on `main` branch. Go to that action, click `Run workflow`, select the `main` branch and run it. This will update the website at [the-guild.dev/graphql/hive/federation-gateway-performance](http://the-guild.dev/graphql/hive/federation-gateway-performance).
+The published ones are at [results.json](https://federation-gateway-benchmark.pages.dev/results.json), with the history of earlier runs. There is no other copy, but every old deployment in Cloudflare has the file as it was then. All files of a run are in its artifacts for 90 days.

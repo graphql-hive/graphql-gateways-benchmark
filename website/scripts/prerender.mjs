@@ -5,13 +5,20 @@
  *
  * Runs after `vite build`, with the same mode and base path.
  */
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ssrDir = `${root}.ssr`;
 const indexPath = `${root}dist/index.html`;
+const results = `${root}results.json`;
 
 await build({
   root,
@@ -35,6 +42,11 @@ try {
   }
   writeFileSync(indexPath, html.replace(rootDiv, (_, open, close) => open + appHtml + close));
   console.log(`Prerendered ${indexPath} (${appHtml.length} characters of HTML)`);
+  // The website is the only place where the published results are stored. The
+  // next run adds its own to them (.github/workflows/website.yaml).
+  if (existsSync(results)) {
+    copyFileSync(results, `${root}dist/results.json`);
+  }
 } finally {
   rmSync(ssrDir, { recursive: true, force: true });
 }
