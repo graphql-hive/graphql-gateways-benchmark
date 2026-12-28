@@ -49,8 +49,8 @@ jobs:
   website:
     needs: [build, benchmark]
     # Also when a gateway failed, for the results of the others. Pull requests
-    # from forks can't deploy.
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository }}
+    # from forks and from Dependabot don't get the secrets to deploy.
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
     permissions:
       actions: read
       contents: read

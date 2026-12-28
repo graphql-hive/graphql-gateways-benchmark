@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "fs";
 import { basename, join, resolve } from "path";
+import { tablemark } from "tablemark";
 import * as vl from "vega-lite";
 import * as v from "vega";
 
@@ -445,8 +446,6 @@ async function generateReport(resultsPath: string) {
     `${GITHUB_RUN_ID}-${mode}-report.svg`,
     chartPath
   );
-
-  const { tablemark } = await import('tablemark');
 
   const markdownLines: string[] = [
     `## ${scenario.title} (\`${mode}\`)`,

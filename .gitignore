@@ -12,7 +12,6 @@ k6_summary.txt
 stats.json
 node_modules
 gateway_log.txt
-k6_metrics.json
 k6_planning_summary.json
 k6_planning_summary.txt
 planning_stats.json

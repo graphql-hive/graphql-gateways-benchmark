@@ -2,7 +2,7 @@
   "name": "hive-gateway-router-runtime",
   "version": "0.0.0",
   "scripts": {
-    "start": "hive-gateway supergraph ${SUPERGRAPH_PATH:-supergraph.graphql}"
+    "start": "hive-gateway supergraph ${SUPERGRAPH_PATH:-../../subgraphs/supergraph.graphql}"
   },
   "dependencies": {
     "@graphql-hive/gateway": "3.4.0",
