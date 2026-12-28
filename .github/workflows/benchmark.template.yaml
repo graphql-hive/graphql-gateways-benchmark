@@ -117,9 +117,6 @@ jobs:
           # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
-      - name: apply patches
-        run: npx patch-package
-
       - name: generate reports
         run: |
           chmod +x target/release/toolkit

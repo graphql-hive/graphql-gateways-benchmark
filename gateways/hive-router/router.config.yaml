@@ -1,6 +1,6 @@
 supergraph:
   source: file
-  path: ./supergraph.graphql
+  path: ../../subgraphs/supergraph.graphql
 log:
   level: error
 traffic_shaping:

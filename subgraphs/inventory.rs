@@ -1,10 +1,10 @@
 use async_graphql::{
     ComplexObject, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject, ID,
 };
-use lazy_static::lazy_static;
+use std::sync::LazyLock;
 
-lazy_static! {
-    static ref INVENTORY: Vec<Product> = vec![
+static INVENTORY: LazyLock<Vec<Product>> = LazyLock::new(|| {
+    vec![
         Product {
             upc: "1".to_string(),
             in_stock: Some(true),
@@ -58,9 +58,9 @@ lazy_static! {
             in_stock: Some(true),
             price: None,
             weight: None,
-        }
-    ];
-}
+        },
+    ]
+});
 
 #[derive(SimpleObject, Clone)]
 #[graphql(extends, complex)]

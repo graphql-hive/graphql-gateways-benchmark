@@ -1,0 +1,57 @@
+# Every pull request runs the full benchmark, so updates are grouped. The gateways
+# have groups of their own, to see what an update changes in their results.
+#
+# Dependabot can't update these versions, so check them by hand:
+#   - gateways/{hive-router,apollo-router,apollo-router-v3,cosmo}/install.sh
+#   - .k6-version, .node-version, and packageManager in package.json
+#   - WGC_VERSION in scripts/generate-large-graph.ts
+version: 2
+updates:
+  # Includes the workspaces: gateways/* and website.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      hive-gateway:
+        patterns: ["@graphql-hive/*"]
+      apollo-gateway:
+        patterns: ["@apollo/*"]
+      npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Apollo Server 5 doesn't support graphql 17, so these go together.
+      - dependency-name: graphql
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@apollo/server"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: nuget
+    directory: /gateways/hotchocolate
+    schedule:
+      interval: weekly
+    groups:
+      hotchocolate:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+    ignore:
+      # Updates of these broke the build before.
+      - dependency-name: axum
+      - dependency-name: async-graphql
+      - dependency-name: async-graphql-axum
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

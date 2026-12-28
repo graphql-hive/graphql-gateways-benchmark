@@ -16,7 +16,7 @@ async function main() {
     }
   } else {
     const supergraphSdl = readFileSync(
-      process.env.SUPERGRAPH_PATH || "./supergraph.graphql"
+      process.env.SUPERGRAPH_PATH || "../../subgraphs/supergraph.graphql"
     ).toString();
     const gateway = new ApolloGateway({
       supergraphSdl,

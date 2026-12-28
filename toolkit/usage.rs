@@ -713,6 +713,6 @@ mod tests {
         assert!(parse(&columns).is_none());
         assert!(parse("").is_none());
         // k6 never started its VUs.
-        assert!(parse(&format!("Seconds,VUs\n1,0\n2,0")).is_none());
+        assert!(parse("Seconds,VUs\n1,0\n2,0").is_none());
     }
 }

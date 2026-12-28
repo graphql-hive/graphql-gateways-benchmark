@@ -61,9 +61,8 @@ if [[ -z "${PROTOC:-}" ]] && ! command -v protoc >/dev/null; then
 fi
 
 echo "Building Apollo Router ($COMMIT) ..."
-# The router pins its toolchain in rust-toolchain.toml. Select it explicitly,
-# because a `rustup override` on this repository (which CI sets) would
-# otherwise take precedence over that file.
+# The router pins its toolchain in rust-toolchain.toml. Select it explicitly, so
+# that a RUSTUP_TOOLCHAIN from the caller doesn't win over that file.
 toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
 if [[ -n "$toolchain" ]] && command -v rustup >/dev/null; then
   rustup toolchain install "$toolchain" --profile minimal --no-self-update

@@ -108,9 +108,6 @@ jobs:
           # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
-      - name: apply patches
-        run: npx patch-package
-
       - uses: the-guild-org/shared-config/website-cf@v1
         name: build and deploy website
         env:

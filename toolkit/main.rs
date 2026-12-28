@@ -92,6 +92,18 @@ struct PlanningTierStats {
     warm: Percentiles,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<PlanShape>,
+    /// Missing in results from before it was recorded per query.
+    #[serde(default)]
+    success_rate: Option<f64>,
+}
+
+/// A failed response, logged by k6-planning.js.
+#[derive(Deserialize)]
+struct FailedRequest {
+    query: String,
+    status: i64,
+    error: String,
+    body: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -613,7 +625,7 @@ fn report(pwd: &str, machine: Option<&str>) {
     for line in lines {
         let line = line.trim();
 
-        if line.len() == 0 {
+        if line.is_empty() {
             continue;
         }
 
@@ -630,7 +642,7 @@ fn report(pwd: &str, machine: Option<&str>) {
         }
     }
 
-    max_mem = max_mem / 1024;
+    max_mem /= 1024;
 
     let k6_stats_raw = read_file(&format!("{}/k6_summary.json", pwd));
     let k6_stats: sonic_rs::Value =
@@ -796,6 +808,8 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
                 overhead: percentiles(&format!("planning_{}_overhead", tier)),
                 cold: percentiles(&format!("planning_{}_cold", tier)),
                 warm: percentiles(&format!("planning_{}_warm", tier)),
+                success_rate: Some(metric(&format!("planning_{}_success", tier), "rate"))
+                    .filter(|rate| !rate.is_nan()),
                 tier,
             }
         })
@@ -853,6 +867,44 @@ fn planning_summary(dir: &Path, scenario: PlanningScenario) {
     }
 
     print_planning_tables(reports, scenario);
+    print_failed_requests(dir);
+}
+
+/// The first failed response to every query, for the gateways that have any.
+fn print_failed_requests(dir: &Path) {
+    let mut lines = Vec::new();
+    for (name, dir) in gateway_dirs(dir) {
+        let samples = std::fs::read_to_string(dir.join("error_responses.jsonl"));
+        let mut queries = Vec::new();
+        for line in samples.unwrap_or_default().lines() {
+            let Ok(sample) = sonic_rs::from_str::<FailedRequest>(line) else {
+                continue;
+            };
+            if queries.contains(&sample.query) {
+                continue;
+            }
+            let reason: String = [sample.error, sample.body]
+                .join(" ")
+                .replace('`', "'")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(300)
+                .collect();
+            lines.push(format!(
+                "- {name}, `{}`: status {}, `{reason}`",
+                sample.query, sample.status
+            ));
+            queries.push(sample.query);
+        }
+    }
+    if !lines.is_empty() {
+        println!("### Failed requests");
+        println!();
+        println!("{}", lines.join("\n"));
+        println!();
+    }
 }
 
 fn print_planning_tables(
@@ -866,7 +918,7 @@ fn print_planning_tables(
     let tiers: Vec<String> = first.tiers.iter().map(|t| t.tier.clone()).collect();
 
     for tier in tiers {
-        let mut rows: Vec<(&str, &str, &PlanningTierStats, f64)> = reports
+        let mut rows: Vec<(&str, &str, &PlanningTierStats)> = reports
             .iter()
             .filter_map(|(name, version, stats)| {
                 let version = version.as_deref().unwrap_or("-");
@@ -874,7 +926,7 @@ fn print_planning_tables(
                     .tiers
                     .iter()
                     .find(|t| t.tier == tier)
-                    .map(|t| (name.as_str(), version, t, stats.success_rate))
+                    .map(|t| (name.as_str(), version, t))
             })
             .collect();
         rows.sort_by(|a, b| a.2.overhead.p50.total_cmp(&b.2.overhead.p50));
@@ -887,10 +939,10 @@ fn print_planning_tables(
         println!(
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
         );
-        for (name, version, t, success_rate) in rows {
+        for (name, version, t) in rows {
             let o = &t.overhead;
             println!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.2} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 name,
                 version,
                 ms(o.p50),
@@ -904,7 +956,8 @@ fn print_planning_tables(
                 ms(t.cold.p99),
                 ms(t.warm.p50),
                 ms(t.warm.p99),
-                success_rate * 100.0
+                t.success_rate
+                    .map_or("n/a".to_string(), |rate| format!("{:.2}", rate * 100.0))
             );
         }
         println!();
