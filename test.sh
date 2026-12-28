@@ -18,6 +18,8 @@ set -Eeuo pipefail
 #   WARMUP_SECONDS=60           # one warmup before the measured runs, discarded
 #   MEASURE_SECONDS=60          # duration of each measured run
 #   BENCH_RUNS=1                # measured runs; the median is reported
+#   COOLDOWN_SECONDS=0          # wait at most this long for the CPU to cool down
+#   COOLDOWN_CELSIUS=50         # to this temperature before every measured run
 #   BENCH_VUS=50                # virtual users; the default depends on the mode
 #   BENCH_RATE=50               # rate: requests per second
 #   SUBGRAPH_DELAY_MS=4         # delay: how much longer the subgraphs take
@@ -105,6 +107,7 @@ else
 fi
 
 source "$SCRIPT_DIR/scripts/cpus.sh"
+source "$SCRIPT_DIR/scripts/cooldown.sh"
 BENCH_RATE="${BENCH_RATE:-50}"
 
 HAS_SETSID=false
@@ -368,6 +371,7 @@ else
 fi
 
 if [[ "$MODE" == planning* ]]; then
+  cool_down
   echo "Query planning benchmark ..."
   planning_cmd=(k6 run --address "$K6_API_ADDR" -e SUMMARY_PATH="$RESULT_DIR" \
     -e PLANNING_SCENARIO="$PLANNING_SCENARIO" "$SCRIPT_DIR/k6-planning.js")
@@ -409,6 +413,7 @@ for ((run = 1; run <= BENCH_RUNS; run++)); do
   mkdir -p "$RUN_DIR"
 
   echo ""
+  cool_down
   echo "Measured run $run of $BENCH_RUNS ($MODE) ..."
   curl -fsS -X POST http://127.0.0.1:4200/_cache/reset >/dev/null
 

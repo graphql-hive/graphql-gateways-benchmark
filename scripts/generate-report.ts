@@ -102,6 +102,7 @@ type Machine = {
   subgraphs_cpus: number[];
   k6_cpus: number[];
   gateway_shares_core_with: string[];
+  cpu_boost?: boolean | null;
 };
 
 // Written by `toolkit aggregate`.
@@ -202,23 +203,25 @@ function describeMachines(
   const sharing = new Set(
     reports.flatMap((r) => r.machine?.gateway_shares_core_with ?? [])
   );
-  const sharingNote =
-    sharing.size > 0
-      ? ` The gateway shared a physical core with ${[...sharing].join(
-          " and "
-        )}, which slows it down when they are busy.`
-      : "";
+  const notes = [
+    sharing.size > 0 &&
+      `The gateway shared a physical core with ${[...sharing].join(
+        " and "
+      )}, which slows it down when they are busy.`,
+    reports.some((r) => r.machine?.cpu_boost) &&
+      "CPU boost was on, so the speed of the CPUs depended on how hot and how busy they were.",
+  ].filter(Boolean);
   if (machines.length === 0) {
     return "";
   }
   if (machines.length === 1) {
-    return `All gateways ran on: ${machines[0][0]}.${sharingNote}`;
+    return [`All gateways ran on: ${machines[0][0]}.`, ...notes].join(" ");
   }
   return [
     "⚠️ **These gateways ran on different CPUs**, so part of the difference between them comes from the machine:",
     "",
     ...machines.map(([machine, names]) => `- ${machine}: ${names.join(", ")}`),
-    ...(sharingNote ? ["", sharingNote.trim()] : []),
+    ...(notes.length > 0 ? ["", notes.join(" ")] : []),
   ].join("\n");
 }
 

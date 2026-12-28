@@ -9,10 +9,10 @@ This project benchmarks GraphQL federation gateways, all with the same subgraphs
 
 ```bash
 make doctor                       # can this machine run it, and will the results mean something?
-make bench gateway=hive-router    # every scenario, about 25 minutes
+make bench gateway=hive-router    # every scenario, about 30 minutes
 ```
 
-`make bench` installs the gateway if needed, runs it the way the published results are made, and prints the results. Without `gateway` it runs all of them, which takes about 4 hours. Options:
+`make bench` installs the gateway if needed, runs it the way the published results are made, and prints the results. Without `gateway` it runs all of them, which takes 4 to 6 hours. Options:
 
 | Option | Meaning |
 | --- | --- |
@@ -38,7 +38,7 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 
 1.  Starts the subgraphs and the gateway, each on its own CPUs, and waits until the gateway answers a query.
 2.  Warms the gateway up for 60 seconds. These numbers are discarded.
-3.  Runs k6 for 60 seconds, five times. `toolkit monitor` samples the gateway, the subgraphs, k6 and the machine once per second (see [What limited a run](#what-limited-a-run)). It runs on k6's CPUs, so it never uses the gateway's.
+3.  Runs k6 for 60 seconds, five times, and lets the CPU [cool down](#cooldown-and-cpu-boost) before each. `toolkit monitor` samples the gateway, the subgraphs, k6 and the machine once per second (see [What limited a run](#what-limited-a-run)). It runs on k6's CPUs, so it never uses the gateway's.
 4.  Turns every run into a `stats.json` and picks the median run (see [Repeated runs](#repeated-runs)).
 
 ## Project Structure
@@ -55,6 +55,7 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 - `bench.sh`: Runs several scenarios and gateways, and prints the results. `make bench` calls it.
 - `scripts/report.sh`: Turns results into the reports that CI shows.
 - `website/`: The [website](#website).
+- `scripts/cooldown.sh`: Lets the CPU [cool down](#cooldown-and-cpu-boost) before a run.
 - `scripts/doctor.sh`: Checks the machine. `make doctor` calls it.
 - `results/`: The results, in `<mode>/<gateway>/`. Not in git.
 - `.k6-version`: The k6 version of the published results.
@@ -65,7 +66,7 @@ The rate has to be one that every gateway can keep up with, so it is `BENCH_RATE
 - [Rust](https://www.rust-lang.org/tools/install)
 - [k6](https://k6.io/docs/getting-started/installation/), in the version in `.k6-version`
 - Node.js (the version in `.node-version`)
-- For `hotchocolate`: the [.NET SDK](https://dotnet.microsoft.com/download) 10. Its `install.sh` installs one into `gateways/hotchocolate/.dotnet` if it is missing
+- For `hotchocolate`: the [.NET SDK](https://dotnet.microsoft.com/download) 11. Its `install.sh` installs one into `gateways/hotchocolate/.dotnet` if it is missing
 
 `make doctor` checks these, and tells you how to fix what is missing.
 
@@ -99,9 +100,16 @@ BENCH_PROFILE=github-hosted make bench gateway=hive-router
 | `GATEWAY_LOGICAL_CPUS` | Use only this many logical CPUs of the gateway's cores |
 | `LOAD_CPUSET`, `SUBGRAPHS_CPUSET`, `GATEWAY_CPUSET` | Exact logical CPUs, such as `4-7,12`. They win over the counts |
 | `CPU_LIMIT` | Consider only this many logical CPUs |
+| `COOLDOWN_CELSIUS` | Temperature that the CPU should have before a run (default: `50`). See [Cooldown and CPU boost](#cooldown-and-cpu-boost) |
 | `BENCH_RATE` | Requests per second in `mode=rate`. Every gateway has to be able to answer this many (default: `50`) |
 
 All of them also work as environment variables, which win over the profile. `make doctor` prints which CPUs each role gets. In CI, the profile has the same name as the runner, so moving to another machine means a new file in `profiles/` and a new option in `federation-v1.workflow.yaml`.
+
+## Cooldown and CPU boost
+
+A hot CPU is slower than a cool one, so a run could look worse only because of the run before it. That is why `make bench` waits before every measured run until the CPU is at `COOLDOWN_CELSIUS` (50 °C), but at most `COOLDOWN_SECONDS` (30). `make test` doesn't wait unless you set `COOLDOWN_SECONDS`. Virtual machines and macOS don't show the temperature, so nothing waits there, which includes pull requests.
+
+With **CPU boost** (Intel calls it Turbo Boost), a CPU runs above its base clock for as long as it is cool enough and few cores are busy. Then the numbers also depend on the room and on the other cores. `make doctor` warns when it is on and prints the command to turn it off, and the reports and the website mention it. The benchmark never changes such settings by itself.
 
 ## Pull requests
 

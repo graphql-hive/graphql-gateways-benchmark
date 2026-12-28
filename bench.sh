@@ -26,15 +26,16 @@ RESULTS="results"
 if [[ -n "${BENCH_QUICK:-}" ]]; then
   RESULTS="results-quick"
   export WARMUP_SECONDS="${WARMUP_SECONDS:-5}" MEASURE_SECONDS="${MEASURE_SECONDS:-10}"
-  export BENCH_RUNS="${BENCH_RUNS:-1}"
+  export BENCH_RUNS="${BENCH_RUNS:-1}" COOLDOWN_SECONDS="${COOLDOWN_SECONDS:-0}"
   export PLANNING_ITERATIONS="${PLANNING_ITERATIONS:-5}"
   export PLANNING_WARMUP_ITERATIONS="${PLANNING_WARMUP_ITERATIONS:-2}"
 fi
 export WARMUP_SECONDS="${WARMUP_SECONDS:-60}" MEASURE_SECONDS="${MEASURE_SECONDS:-60}"
-export BENCH_RUNS="${BENCH_RUNS:-5}"
+export BENCH_RUNS="${BENCH_RUNS:-5}" COOLDOWN_SECONDS="${COOLDOWN_SECONDS:-30}"
 export RESULTS_DIR="$PWD/$RESULTS"
 read -ra MODES <<< "${BENCH_MODES:-constant rate delay stress}"
 
+source scripts/cooldown.sh
 ./scripts/doctor.sh
 echo
 
@@ -47,7 +48,7 @@ fi
 # gateway was updated since.
 is_installed() {
   local source
-  for source in install.sh package.json Gateway.csproj; do
+  for source in install.sh package.json Gateway.csproj Program.cs; do
     source="gateways/$1/$source"
     if [[ -f "$source" && ! "gateways/$1/version.txt" -nt "$source" ]]; then
       return 1
@@ -89,7 +90,12 @@ for mode in "${MODES[@]}"; do
 done
 # Starting, stopping and evaluating a test takes a few seconds more.
 minutes=$((load_tests * (WARMUP_SECONDS + BENCH_RUNS * (MEASURE_SECONDS + 4) + 10) / 60 + 1))
-echo "${#TESTS[@]} test(s). The load tests take about $minutes minutes."
+cooldown=""
+if ((COOLDOWN_SECONDS > 0)) && [[ -n "$(cpu_temperature)" ]]; then
+  waits=$((load_tests * BENCH_RUNS + ${#TESTS[@]} - load_tests))
+  cooldown=" Letting the CPU cool down takes up to $((waits * COOLDOWN_SECONDS / 60 + 1)) minutes more."
+fi
+echo "${#TESTS[@]} test(s). The load tests take about $minutes minutes.$cooldown"
 
 for i in "${!TESTS[@]}"; do
   test="${TESTS[$i]}"
