@@ -1,5 +1,9 @@
 *.log
 target
+results
+results-quick
+*_result.md
+website/results.json
 gateway.pid
 data.csv
 .DS_Store

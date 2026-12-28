@@ -1,0 +1,62 @@
+# The full benchmark for a pull request, with one comment per scenario and a
+# preview of the website.
+#
+# Every scenario runs all gateways one after the other on one machine, so the
+# gateways in a comment can be compared. Another scenario, or another run, can
+# get another machine. The published results come from federation-v1.workflow.yaml.
+name: pull-request
+on:
+  pull_request: {}
+
+concurrency:
+  group: pull-request-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.template.yaml
+
+  benchmark:
+    needs: build
+    name: ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode:
+          - constant
+          - rate
+          - delay
+          - stress
+          - planning
+          - planning-large
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/benchmark.template.yaml
+    secrets: inherit
+    with:
+      name: ${{ matrix.mode }}
+      modes: ${{ matrix.mode }}
+      runner: ubuntu-22.04
+      profile: github-hosted
+      # The published results take 5 runs of 60 seconds. With these, every load
+      # test takes 25 to 40 minutes. The number of users in `stress` changes all
+      # the time, so it needs a longer run.
+      runs: 3
+      seconds: ${{ matrix.mode == 'stress' && 60 || 30 }}
+
+  # A preview of the website with these results.
+  website:
+    needs: [build, benchmark]
+    # Also when a gateway failed, for the results of the others. Pull requests
+    # from forks can't deploy.
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      pull-requests: write
+    uses: ./.github/workflows/website.yaml
+    secrets: inherit
+    with:
+      preview: true

@@ -26,7 +26,15 @@ jobs:
       - name: test toolkit and subgraphs
         run: cargo test --release -p toolkit -p subgraphs
 
+      # Compiling it takes about 10 minutes, and it only changes with its commit.
+      - id: apollo-router-v3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: target/release/apollo-router-v3
+          key: apollo-router-v3-ubuntu-22.04-${{ hashFiles('gateways/apollo-router-v3/install.sh', 'scripts/install-apollo-router-from-source.sh') }}
+
       - name: build Apollo Router v3
+        if: steps.apollo-router-v3.outputs.cache-hit != 'true'
         run: |
           (cd gateways/apollo-router-v3 && ./install.sh)
           cp gateways/apollo-router-v3/router target/release/apollo-router-v3
@@ -34,7 +42,8 @@ jobs:
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: binaries
-          retention-days: 1
+          # As long as it should be possible to use "Re-run failed jobs".
+          retention-days: 7
           path: |
             target/release/subgraphs
             target/release/toolkit

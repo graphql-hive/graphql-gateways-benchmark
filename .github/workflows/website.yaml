@@ -1,26 +1,111 @@
+# Builds the website and deploys it to Cloudflare. No results are in git. New ones
+# come from the artifacts of a benchmark run, and the published ones, with their
+# history, from the website itself: it has them as results.json.
+#
+# Started by hand, it publishes a run of federation-v1, or deploys the published
+# results again after a change to the website. Only on `main`: another branch gets
+# a preview. Called at the end of a benchmark, it makes a preview with the results
+# of that benchmark.
 name: website
 
 on:
   workflow_dispatch:
-  pull_request:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    inputs:
+      run:
+        description: ID of the federation-v1 run to publish, from its URL. Empty to keep the published results
+        type: string
+        default: ""
+      fresh:
+        description: Drop the published results and their history. Needed the first time
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      preview:
+        type: boolean
+        required: true
 
 jobs:
   deployment:
-    permissions: write-all
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      pull-requests: write
+    concurrency:
+      # Two at the same time would lose the history of one of them.
+      group: website-${{ inputs.preview && github.run_id || 'production' }}
+      cancel-in-progress: false
+    env:
+      PUBLISHED: https://federation-gateway-benchmark.pages.dev/results.json
+      RUN: ${{ inputs.run }}
     steps:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: check that the run can be published
+        if: inputs.run
+        run: |
+          # The title is the run-name in federation-v1.workflow.yaml.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"\(.path): \(.display_title), \(.conclusion)"')
+          if [ "$run" != ".github/workflows/federation-v1.workflow.yaml: all gateways on benchmark-runner-1, success" ]; then
+            echo "::error::Run $RUN is not a successful run of federation-v1 with all gateways on benchmark-runner-1. It is $run"
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: download new results
+        if: inputs.preview || inputs.run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: results-*
+          merge-multiple: true
+          path: results
+          # Without a token, it downloads from this workflow run.
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ inputs.run && github.token || '' }}
+
+      # The numbers of a pull request can't be compared with the published ones.
+      - name: download published results
+        if: ${{ !github.event.pull_request && !inputs.fresh }}
+        run: |
+          # Its exit code doesn't matter: some versions of curl return 0 when all
+          # retries failed, and Cloudflare answers with the page if there is no
+          # such file.
+          curl -fsS --retry 5 "$PUBLISHED" -o website/results.json || true
+          if ! jq -e .scenarios website/results.json > /dev/null 2>&1; then
+            rm -f website/results.json
+            if [ "$PREVIEW" = true ]; then
+              echo "::warning::Can't read $PUBLISHED, so this preview has no earlier runs."
+            else
+              echo "::error::Can't read $PUBLISHED. Continuing would lose the history. If nothing is published yet, select 'fresh'."
+              exit 1
+            fi
+          fi
+        env:
+          PREVIEW: ${{ inputs.preview }}
+
+      - name: add new results
+        if: inputs.preview || inputs.run
+        run: cargo run -p toolkit website results website/results.json
+
+      - name: check that there are results to publish
+        if: ${{ !inputs.preview }}
+        run: jq -e '.scenarios | length > 0' website/results.json
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: website-results
+          path: website/results.json
+          overwrite: true
 
       - uses: the-guild-org/shared-config/setup@v1
         name: set up env
         with:
           node-version-file: .node-version
-          # The install scripts would download Chrome, which nothing here uses.
+          # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
       - name: apply patches
@@ -29,15 +114,26 @@ jobs:
       - uses: the-guild-org/shared-config/website-cf@v1
         name: build and deploy website
         env:
-          NEXT_BASE_PATH: ${{ github.event.pull_request.number && '/' || '/graphql/hive/federation-gateway-performance/' }}
-          SITE_URL:
-            ${{ github.event.pull_request.number && '' || 'https://the-guild.dev/graphql/hive/federation-gateway-performance' }}
+          NEXT_BASE_PATH: ${{ (inputs.preview || github.ref_name != 'main') && '/' || '/graphql/hive/federation-gateway-performance/' }}
         with:
           cloudflareAccountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           cloudflareApiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           projectName: federation-gateway-benchmark
+          # On a pull request, it deploys to pr-<number> and comments the link.
           prId: ${{ github.event.pull_request.number }}
+          # `main` is production. Every other name is a preview:
+          # <name>.federation-gateway-benchmark.pages.dev
+          mainBranch: ${{ inputs.preview && format('run-{0}', github.run_id) || github.ref_name }}
           websiteDirectory: website
           buildScript: npm run build
           artifactDir: dist
+
+      - name: link the preview
+        if: ${{ inputs.preview && !github.event.pull_request }}
+        run: |
+          {
+            echo "## [Preview of the website](https://run-$GITHUB_RUN_ID.federation-gateway-benchmark.pages.dev)"
+            echo
+            echo "To publish it, run the [website workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/website.yaml) on \`main\` with \`run\` set to \`$GITHUB_RUN_ID\`."
+          } >> "$GITHUB_STEP_SUMMARY"

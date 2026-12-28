@@ -1,5 +1,5 @@
 //! Averages resources.csv over the measured part of a run, and decides what
-//! limited the throughput: the gateway, the subgraphs or k6.
+//! limited the throughput: the gateway, the subgraphs, k6 or the fixed rate.
 
 use std::path::Path;
 
@@ -21,6 +21,56 @@ const LOW_MEMORY_MB: f64 = 512.0;
 /// Below this, the subgraphs executed so many requests that they were slower
 /// than for the other gateways.
 const CACHE_HITS_PCT: f64 = 99.0;
+
+/// Shorter runs only show that everything works.
+const MIN_SECONDS: u64 = 30;
+/// Share of a fixed rate that has to be answered.
+const RATE_ANSWERED: f64 = 0.99;
+
+/// What k6 sent, from the settings and counters in k6_summary.json.
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Load {
+    pub mode: String,
+    pub seconds: u64,
+    pub vus: u64,
+    /// Requests per second that k6 had to send. None when every user sends its
+    /// next request as soon as it got an answer.
+    pub rate: Option<f64>,
+    pub subgraph_delay_ms: u64,
+    /// Requests that were answered.
+    pub requests: u64,
+    /// Requests that k6 could not send at a fixed rate, because all of its
+    /// users were still waiting for an answer.
+    pub dropped: u64,
+    pub users_started: u64,
+    /// Users that got at least one answer.
+    pub users_answered: u64,
+}
+
+impl Load {
+    fn kept_up(&self, rate: f64) -> bool {
+        self.dropped == 0 && self.requests as f64 >= rate * self.seconds as f64 * RATE_ANSWERED
+    }
+
+    /// What k6 did, for people.
+    pub fn settings(&self) -> String {
+        let delay = match self.subgraph_delay_ms {
+            0 => String::new(),
+            ms => format!(", subgraphs {ms} ms slower"),
+        };
+        match self.rate {
+            Some(rate) => format!("{rate:.0} requests/s for {} seconds{delay}", self.seconds),
+            None => format!(
+                "Up to {} users for {} seconds{delay}",
+                self.vus, self.seconds
+            ),
+        }
+    }
+
+    pub fn users_unanswered(&self) -> u64 {
+        self.users_started.saturating_sub(self.users_answered)
+    }
+}
 
 /// Averages over the measured part of a run, unless the name says otherwise.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -81,6 +131,8 @@ pub enum LimitedBy {
     Gateway,
     Subgraphs,
     K6,
+    /// The gateway answered everything that a fixed rate asked for.
+    Rate,
     Unknown,
 }
 
@@ -90,6 +142,7 @@ impl LimitedBy {
             LimitedBy::Gateway => "gateway",
             LimitedBy::Subgraphs => "subgraphs",
             LimitedBy::K6 => "k6",
+            LimitedBy::Rate => "rate",
             LimitedBy::Unknown => "unknown",
         }
     }
@@ -98,7 +151,7 @@ impl LimitedBy {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Bottleneck {
     pub limited_by: LimitedBy,
-    /// The throughput is a property of the gateway and can be compared.
+    /// The result is a property of the gateway and can be compared.
     pub ranked: bool,
     /// Why the run is not ranked.
     pub reason: Option<String>,
@@ -115,8 +168,8 @@ struct Table {
 
 impl Table {
     /// Keeps the rows between the first and the last sample with active VUs.
-    /// That leaves out k6's setup, which sends requests one by one, and its
-    /// shutdown. Without VUs (planning modes), keeps everything.
+    /// That leaves out k6's start and its shutdown. Without VUs (planning
+    /// modes), keeps everything.
     fn parse(raw: &str) -> Option<Table> {
         let mut lines = raw.lines();
         let names: Vec<String> = lines.next()?.split(',').map(String::from).collect();
@@ -130,7 +183,7 @@ impl Table {
         let active = |row: &Vec<Option<f64>>| row[vus].is_some_and(|vus| vus > 0.0);
         let (first, last) = if rows.iter().any(|row| row[vus].is_some()) {
             // A row covers the second before it, so the first row with active
-            // VUs also covers the end of the setup.
+            // VUs also covers the end of k6's start.
             (
                 rows.iter().position(active)? + 1,
                 rows.iter().rposition(active)?,
@@ -229,33 +282,53 @@ fn parse(raw: &str) -> Option<Usage> {
     })
 }
 
-/// Decides what limited a max-throughput run. `success_rate` is 0 to 1.
-pub fn classify(usage: Option<&Usage>, machine: Option<&Machine>, success_rate: f64) -> Bottleneck {
-    let (limited_by, mut reason) = limit(usage, machine);
+/// Decides what limited a run. `success_rate` is 0 to 1.
+pub fn classify(
+    usage: Option<&Usage>,
+    machine: Option<&Machine>,
+    load: &Load,
+    success_rate: f64,
+) -> Bottleneck {
+    let (limited_by, mut reason) = limit(usage, machine, load);
     if reason.is_none() {
         reason = usage.and_then(interference);
+    }
+    if reason.is_none() && load.seconds < MIN_SECONDS {
+        reason = Some(format!("measured for only {} seconds", load.seconds));
     }
     // Wrong or failed responses are often cheaper than correct ones, so the
     // throughput means nothing.
     if success_rate < 1.0 {
         reason = Some("some requests failed".to_string());
     }
+    let mut warnings = usage.map(warnings).unwrap_or_default();
+    let unanswered = load.users_unanswered();
+    if unanswered > 0 {
+        warnings.push(format!(
+            "{unanswered} of {} users never got an answer, so the real latency is higher",
+            load.users_started
+        ));
+    }
     Bottleneck {
         limited_by,
         ranked: reason.is_none(),
         reason,
-        warnings: usage.map(warnings).unwrap_or_default(),
+        warnings,
     }
 }
 
 /// What limited the run, and why it can't be ranked if it can't.
-fn limit(usage: Option<&Usage>, machine: Option<&Machine>) -> (LimitedBy, Option<String>) {
+fn limit(
+    usage: Option<&Usage>,
+    machine: Option<&Machine>,
+    load: &Load,
+) -> (LimitedBy, Option<String>) {
     let unknown = |reason: String| (LimitedBy::Unknown, Some(reason));
     let (Some(usage), Some(machine)) = (usage, machine) else {
         return unknown("there are no resource samples".into());
     };
     if !machine.pinned() {
-        return unknown("the roles are not pinned to their own CPUs".into());
+        return unknown(format!("not comparable: {}", machine.not_pinned_reason()));
     }
     let shared = machine.gateway_shares_cpus_with();
     if !shared.is_empty() {
@@ -277,6 +350,26 @@ fn limit(usage: Option<&Usage>, machine: Option<&Machine>) -> (LimitedBy, Option
     } else {
         (ROLE_NAMES[2], LimitedBy::K6, k6)
     };
+    if let Some(rate) = load.rate {
+        if load.kept_up(rate) {
+            let reason =
+                (busy > OTHERS_BUSY_PCT).then(|| format!("{busiest} CPUs were {busy:.0}% busy"));
+            return (LimitedBy::Rate, reason);
+        }
+        let reason = format!(
+            "answered only {} of {:.0} requests",
+            load.requests,
+            rate * load.seconds as f64
+        );
+        let limited_by = if busy > OTHERS_BUSY_PCT {
+            limited_by
+        } else if gateway >= SATURATED_PCT {
+            LimitedBy::Gateway
+        } else {
+            LimitedBy::Unknown
+        };
+        return (limited_by, Some(reason));
+    }
     let gateway_saturated = gateway >= SATURATED_PCT;
     if busy >= SATURATED_PCT || (busy > OTHERS_BUSY_PCT && !gateway_saturated) {
         // Also when both are at their limit: a faster gateway would not get
@@ -432,8 +525,18 @@ mod tests {
         }
     }
 
+    fn load() -> Load {
+        Load {
+            mode: "constant".into(),
+            seconds: 60,
+            requests: 60_000,
+            ..Default::default()
+        }
+    }
+
     fn label(gateway: f64, subgraphs: f64, k6: f64) -> (LimitedBy, bool) {
-        let b = classify(Some(&usage(gateway, subgraphs, k6)), Some(&machine()), 1.0);
+        let usage = usage(gateway, subgraphs, k6);
+        let b = classify(Some(&usage), Some(&machine()), &load(), 1.0);
         assert_eq!(b.ranked, b.reason.is_none());
         (b.limited_by, b.ranked)
     }
@@ -456,7 +559,7 @@ mod tests {
     fn does_not_rank_runs_it_cannot_judge() {
         let good = usage(99.0, 50.0, 50.0);
         let ranked = |usage: Option<&Usage>, machine: Option<&Machine>, success: f64| {
-            classify(usage, machine, success).ranked
+            classify(usage, machine, &load(), success).ranked
         };
         assert!(ranked(Some(&good), Some(&machine()), 1.0));
         assert!(!ranked(Some(&good), Some(&machine()), 0.9999));
@@ -477,8 +580,70 @@ mod tests {
 
         let mut shared = machine();
         shared.k6_cpus = vec![3];
-        let b = classify(Some(&good), Some(&shared), 1.0);
+        let b = classify(Some(&good), Some(&shared), &load(), 1.0);
         assert_eq!(b.reason.unwrap(), "the gateway shares CPUs with k6");
+
+        let short = Load {
+            seconds: 10,
+            ..load()
+        };
+        let b = classify(Some(&good), Some(&machine()), &short, 1.0);
+        assert_eq!(b.reason.unwrap(), "measured for only 10 seconds");
+    }
+
+    #[test]
+    fn judges_a_fixed_rate_by_whether_the_gateway_kept_up() {
+        let label = |busy: (f64, f64, f64), requests: u64, dropped: u64| {
+            let load = Load {
+                rate: Some(50.0),
+                requests,
+                dropped,
+                ..load()
+            };
+            let usage = usage(busy.0, busy.1, busy.2);
+            let b = classify(Some(&usage), Some(&machine()), &load, 1.0);
+            (b.limited_by, b.reason)
+        };
+        // Not being busy is fine here.
+        assert_eq!(label((30.0, 5.0, 5.0), 3000, 0), (LimitedBy::Rate, None));
+        assert_eq!(label((30.0, 5.0, 5.0), 2970, 0), (LimitedBy::Rate, None));
+        let too_slow = Some("answered only 1500 of 3000 requests".to_string());
+        assert_eq!(
+            label((99.0, 5.0, 5.0), 1500, 900),
+            (LimitedBy::Gateway, too_slow.clone())
+        );
+        assert_eq!(
+            label((50.0, 5.0, 5.0), 1500, 900),
+            (LimitedBy::Unknown, too_slow.clone())
+        );
+        assert_eq!(
+            label((50.0, 99.0, 5.0), 1500, 900),
+            (LimitedBy::Subgraphs, too_slow)
+        );
+        assert_eq!(
+            label((30.0, 5.0, 80.0), 3000, 0),
+            (LimitedBy::Rate, Some("k6 CPUs were 80% busy".into()))
+        );
+    }
+
+    #[test]
+    fn warns_about_users_who_never_got_an_answer() {
+        let good = usage(99.0, 50.0, 50.0);
+        let warnings = |answered| {
+            let load = Load {
+                users_started: 500,
+                users_answered: answered,
+                ..load()
+            };
+            let b = classify(Some(&good), Some(&machine()), &load, 1.0);
+            assert!(b.ranked);
+            b.warnings
+        };
+        assert!(warnings(500).is_empty());
+        assert_eq!(
+            warnings(239),
+            ["261 of 500 users never got an answer, so the real latency is higher"]
+        );
     }
 
     #[test]
@@ -490,7 +655,7 @@ mod tests {
                 hits,
                 mismatches,
             });
-            classify(Some(&usage), Some(&machine()), 1.0).warnings
+            classify(Some(&usage), Some(&machine()), &load(), 1.0).warnings
         };
         assert!(warnings(990, 0).is_empty());
         assert_eq!(

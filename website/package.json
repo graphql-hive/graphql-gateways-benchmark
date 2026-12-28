@@ -16,7 +16,6 @@
     "lucide-react": "^0.577.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
-    "recharts": "^3.0.0",
     "tailwind-merge": "^3.3.1",
     "tailwindcss": "^4.1.12"
   },

@@ -8,7 +8,7 @@ What a gateway in this benchmark may change from its defaults. If a setting is n
 2. **Safe for real traffic.** The setting must not change the response or skip authorization. It must be something you would turn on in production, not something that only suits the benchmark query.
 3. **No sharing between requests.** Every request carries its own `Authorization` header, and every gateway forwards it. Two requests must never be answered from one execution or one subgraph call. The subgraphs reject calls without the header.
 4. **Logs, traces and metrics are off**, or at the lowest level the gateway allows, for every gateway.
-5. **Same resources.** `test.sh` decides CPU cores and memory. A gateway config must not work around it, and the number of workers follows the cores it gets (`FORK` in CI).
+5. **Same resources.** `test.sh` decides CPU cores and memory. A gateway config must not work around it, and the number of workers follows the cores it gets (`FORK`).
 6. **Listed here.** A pull request that changes a gateway's config updates the table and links the option's documentation.
 
 Anyone can propose a setting for any gateway, vendors included. The same rules apply to all of them, Hive included.

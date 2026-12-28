@@ -12,6 +12,10 @@ pub const ROLE_NAMES: [&str; 3] = ["gateway", "subgraphs", "k6"];
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Machine {
+    /// When the test started, in UTC.
+    pub date: Option<String>,
+    /// The GitHub Actions run.
+    pub run_url: Option<String>,
     pub os: Option<String>,
     pub kernel: Option<String>,
     pub arch: String,
@@ -44,6 +48,15 @@ impl Machine {
 
     pub fn pinned(&self) -> bool {
         self.cpus().iter().all(|cpus| !cpus.is_empty())
+    }
+
+    /// Why the roles are not pinned. Such results can't be compared.
+    pub fn not_pinned_reason(&self) -> &'static str {
+        if self.os.as_deref().is_some_and(|os| os.starts_with("macOS")) {
+            "macOS can't give each role its own CPUs"
+        } else {
+            "the roles are not pinned to their own CPUs"
+        }
     }
 
     /// Roles that are pinned to a logical CPU the gateway is pinned to.
@@ -127,16 +140,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (path, flags) = args.split_first().ok_or("machine.json path is required")?;
     let [gateway_cpus, subgraphs_cpus, k6_cpus] = crate::role_cpus(&crate::parse_flags(flags)?)?;
 
+    let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let run_url = || {
+        Some(format!(
+            "{}/{}/actions/runs/{}",
+            env("GITHUB_SERVER_URL")?,
+            env("GITHUB_REPOSITORY")?,
+            env("GITHUB_RUN_ID")?
+        ))
+    };
     let mut machine = Machine {
+        date: output("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]),
+        run_url: run_url(),
         kernel: output("uname", &["-r"]),
         arch: std::env::consts::ARCH.to_string(),
-        runner: std::env::var("RUNNER_ENVIRONMENT").ok(),
+        runner: env("RUNNER_ENVIRONMENT"),
         k6: output("k6", &["version"]),
         node: output("node", &["--version"]),
         commit: output("git", &["rev-parse", "--short", "HEAD"]),
-        profile: std::env::var("BENCH_PROFILE")
-            .ok()
-            .filter(|name| !name.is_empty()),
+        profile: env("BENCH_PROFILE"),
         gateway_cpus,
         subgraphs_cpus,
         k6_cpus,

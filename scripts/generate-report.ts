@@ -1,9 +1,8 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "fs";
-import { join } from "path";
+import { basename, join, resolve } from "path";
 import * as vl from "vega-lite";
 import * as v from "vega";
 
-const IGNORED_DIRS = ["node_modules"];
 const NEWLINE = "\n";
 
 const {
@@ -54,7 +53,7 @@ function notEmpty<TValue>(value: TValue | null | undefined): value is TValue {
   return value !== null && value !== undefined;
 }
 
-type LimitedBy = "gateway" | "subgraphs" | "k6" | "unknown";
+type LimitedBy = "gateway" | "subgraphs" | "k6" | "rate" | "unknown";
 
 // What limited the throughput of a run, see toolkit/usage.rs.
 type Bottleneck = {
@@ -108,6 +107,7 @@ type Machine = {
 // Written by `toolkit aggregate`.
 type RunsReport = {
   measured_runs: number;
+  median_by: "rps" | "p95";
   median_run: number;
   best_rps: number;
   worst_rps: number;
@@ -127,9 +127,34 @@ type RunsReport = {
 // Written by `toolkit report`.
 type RunStats = {
   mem_max: number; // MB
+  cpu_ms_per_request: number | null;
   success_rate: number;
   usage: Usage | null;
   bottleneck: Bottleneck | null;
+};
+
+// The modes of test.sh that this script reports.
+const scenarios: Record<string, { title: string; description: string }> = {
+  constant: {
+    title: "Maximum throughput",
+    description:
+      "50 users, and each one sends its next request as soon as it got an answer. The subgraphs answer immediately, so this measures how much the gateway can do with its CPU.",
+  },
+  rate: {
+    title: "Fixed request rate",
+    description:
+      "Every gateway gets the same number of requests per second, few enough for all of them. So nobody waits in a queue, and the latency and the CPU time per request can be compared directly.",
+  },
+  delay: {
+    title: "Slow subgraphs",
+    description:
+      "Every subgraph request takes 4 ms longer, like a service that has to ask a database. The gateway has many more requests in progress at the same time, and every step of a query plan costs the client time.",
+  },
+  stress: {
+    title: "Stress",
+    description:
+      "The number of users grows from 0 to 500 and goes back to 50, far more than any gateway can answer immediately. This shows how the latency and the memory grow.",
+  },
 };
 
 const roles = ["gateway", "subgraphs", "k6"] as const;
@@ -263,7 +288,7 @@ function runChartSpec(directory: string): vl.TopLevelSpec | null {
     resolve: { scale: { color: "independent" } },
     vconcat: [
       lines("Requests/s", points(load, "RPS", "requests/s")),
-      lines("Duration (ms)", points(load, "P95_ms", "p95")),
+      lines("Duration (ms)", points(load, "Avg_ms", "average")),
       lines("CPUs busy (%)", [
         ...points(resources, "Gateway_Busy", "gateway"),
         ...points(resources, "Subgraphs_Busy", "subgraphs"),
@@ -304,31 +329,21 @@ function formatSummary(title: string, content: string) {
   </details>`;
 }
 
-async function generateReport(artifactsRootPath: string) {
-  console.info(`Generating report based on artifacts in ${artifactsRootPath}`);
-  const foundDirectories = readdirSync(artifactsRootPath, {
-    withFileTypes: true,
-  })
-    .filter((r) => r.isDirectory() && !IGNORED_DIRS.includes(r.name))
-    .filter(
-      (r) =>
-        r.name.startsWith(process.env.SCENARIO_ARTIFACTS_PREFIX!)
-    )
+async function generateReport(resultsPath: string) {
+  const mode = basename(resolve(resultsPath));
+  const scenario = scenarios[mode];
+  if (!scenario) {
+    throw new Error(`Not a scenario: ${resultsPath}`);
+  }
+  const fixedRate = mode === "rate";
+  console.info(`Generating the report of ${resultsPath}`);
+  const gateways = readdirSync(resultsPath, { withFileTypes: true })
+    .filter((r) => r.isDirectory())
     .map((r) => r.name);
 
-  console.info(
-    `Found the following directories to look reports in: ${foundDirectories.join(
-      ", "
-    )}`
-  );
-
-  if (foundDirectories.length === 0) {
-    throw new Error("No directories found to generate report from!");
-  }
-
   const reportsData = await Promise.all(
-    foundDirectories.map(async (dirName) => {
-      const fullPath = join(artifactsRootPath, dirName);
+    gateways.map(async (name) => {
+      const fullPath = join(resultsPath, name);
       console.log(`Processing directory: ${fullPath}`);
       const jsonSummaryFilePath = join(fullPath, "./k6_summary.json");
 
@@ -342,8 +357,7 @@ async function generateReport(artifactsRootPath: string) {
 
       const txtSummaryFilePath = join(fullPath, "./k6_summary.txt");
 
-      const name = dirName.replace(process.env.SCENARIO_ARTIFACTS_PREFIX!, "");
-      const chartUrl = await uploadRunChart(name, fullPath);
+      const chartUrl = await uploadRunChart(`${mode}-${name}`, fullPath);
 
       const jsonSummary = JSON.parse(readFileSync(jsonSummaryFilePath, "utf8"));
 
@@ -353,24 +367,31 @@ async function generateReport(artifactsRootPath: string) {
         jsonSummary,
         txtSummary: readFileSync(txtSummaryFilePath, "utf8"),
         rps: Math.floor(jsonSummary.metrics.http_reqs.values.rate),
+        p95: jsonSummary.metrics.http_req_duration.values["p(95)"] as number,
         chartUrl,
         vus: jsonSummary.vus,
-        duration: jsonSummary.duration,
+        seconds: jsonSummary.seconds,
+        rate: jsonSummary.rate,
         runs: readOptionalJson<RunsReport>(join(fullPath, "./runs.json")),
         stats: readOptionalJson<RunStats>(join(fullPath, "./stats.json")),
         machine: readOptionalJson<Machine>(join(fullPath, "./machine.json")),
       };
     })
   );
-  // Highest RPS first. Gateways with failed requests go last: failing is fast.
+  // Lowest latency first at a fixed rate, otherwise highest RPS. Gateways with
+  // failed requests go last: failing is fast.
   const hasFailures = (r: { stats: RunStats | null }) =>
     r.stats != null && r.stats.success_rate < 1;
   const validReportsData = reportsData
     .filter(notEmpty)
     .sort(
       (a, b) =>
-        Number(hasFailures(a)) - Number(hasFailures(b)) || b.rps - a.rps
+        Number(hasFailures(a)) - Number(hasFailures(b)) ||
+        (fixedRate ? a.p95 - b.p95 : b.rps - a.rps)
     );
+  if (validReportsData.length === 0) {
+    throw new Error(`No results in ${resultsPath}`);
+  }
 
   console.log(`Found ${validReportsData.length} valid reports`);
 
@@ -385,6 +406,7 @@ async function generateReport(artifactsRootPath: string) {
         return {
           "gateway-setup": v.name,
           rps: v.rps,
+          p95: v.p95,
           ranked: v.stats?.bottleneck?.ranked ? "ranked" : "not ranked",
         };
       }),
@@ -394,10 +416,11 @@ async function generateReport(artifactsRootPath: string) {
       x: {
         field: "gateway-setup",
         type: "nominal",
-        sort: "-y",
+        sort: fixedRate ? "y" : "-y",
       },
       y: {
-        field: "rps",
+        field: fixedRate ? "p95" : "rps",
+        title: fixedRate ? "p95 latency (ms)" : "RPS",
         type: "quantitative",
       },
       color: {
@@ -412,32 +435,36 @@ async function generateReport(artifactsRootPath: string) {
     },
   };
 
-  writeFileSync("report.svg", await renderSvg(vega));
+  const chartPath = join(resultsPath, "report.svg");
+  writeFileSync(chartPath, await renderSvg(vega));
 
   const reportChartUrl = await uploadImageToCloudflare(
-    `${GITHUB_RUN_ID}-report.svg`,
-    "report.svg"
+    `${GITHUB_RUN_ID}-${mode}-report.svg`,
+    chartPath
   );
-
-  const descriptions = {
-    "constant": "This scenario runs 4 subgraphs and a GraphQL gateway with Federation spec, and runs a heavy query. It's being executed with a constant amount of VUs over a fixed amount of time. It measure things like memory usage, CPU usage, average RPS. It also includes a summary of the entire execution, and metrics information about HTTP execution times.",
-    "ramping": "This scenario runs 4 subgraphs and a GraphQL gateway with Federation spec, and runs a heavy query. We are running a heavy load of concurrent VUs to measure response time and other stats, during stress. It measure things like memory usage, CPU usage, response times. It also includes a summary of the entire execution, and metrics information about HTTP execution times.",
-  }
 
   const { tablemark } = await import('tablemark');
 
   const markdownLines: string[] = [
-    `## Overview for: \`${process.env.SCENARIO_TITLE}\``,
+    `## ${scenario.title} (\`${mode}\`)`,
     NEWLINE,
-    process.env.SCENARIO_TITLE?.includes("constant") ? descriptions.constant : descriptions.ramping,
+    scenario.description,
     NEWLINE,
-    `This scenario was running ${validReportsData[0].vus} VUs over ${validReportsData[0].duration}`,
+    fixedRate
+      ? `k6 sent ${validReportsData[0].rate} requests per second for ${validReportsData[0].seconds} seconds.`
+      : `k6 ran up to ${validReportsData[0].vus} users for ${validReportsData[0].seconds} seconds.`,
     NEWLINE,
     `Each gateway got one warmup, which is discarded, and ${Math.max(
       ...validReportsData.map((v) => v.runs?.measured_runs ?? 1)
-    )} measured run(s). All numbers come from the run with the median RPS. CV is the standard deviation of the RPS across the runs, relative to the median: when two gateways differ by less than that, treat them as equal.`,
+    )} measured run(s). All numbers come from the run with the median ${
+      fixedRate ? "p95" : "RPS"
+    }. CV is the standard deviation of the ${
+      fixedRate ? "p95" : "RPS"
+    } across the runs, relative to the median: when two gateways differ by less than that, treat them as equal.`,
     NEWLINE,
-    "A result is only ranked when the gateway was the limit: its CPUs were at least 95% busy, the CPUs of the subgraphs and of k6 at most 75%, nothing else took 5% or more of the gateway's CPUs, and no request failed. `≥` marks a gateway that was held back by the subgraphs or by k6, so it can do at least that much.",
+    fixedRate
+      ? "A result is only ranked when the gateway answered every request, the CPUs of the subgraphs and of k6 were at most 75% busy, and nothing else took 5% or more of the gateway's CPUs."
+      : "A result is only ranked when the gateway was the limit: its CPUs were at least 95% busy, the CPUs of the subgraphs and of k6 at most 75%, nothing else took 5% or more of the gateway's CPUs, and no request failed. `≥` marks a gateway that was held back by the subgraphs or by k6, so it can do at least that much.",
     NEWLINE,
     describeMachines(validReportsData),
     NEWLINE,
@@ -507,45 +534,85 @@ async function generateReport(artifactsRootPath: string) {
 
         const spread = v.runs && v.runs.measured_runs > 1 ? v.runs : null;
 
+        const note = [
+          notes.length === 0 ? "✅" : "❌ " + notes.join(", "),
+          ...(remarks.length > 0 ? ["⚠️ " + remarks.join(", ")] : []),
+        ].join(" ");
+        const ranked = bottleneck ? (bottleneck.ranked ? "yes" : "no") : "-";
+        const cv = spread ? `${spread.cv_pct.toFixed(1)}%` : "-";
+        const memory = v.stats ? `${v.stats.mem_max} MB` : "-";
+        const requests = `${v.jsonSummary.metrics.http_reqs.values.count} total, ${v.jsonSummary.metrics.http_req_failed.values.passes} failed`;
+        const cpu = formatNumber(v.stats?.cpu_ms_per_request, 2);
+        const duration = v.jsonSummary.metrics.http_req_duration.values;
+
+        if (fixedRate) {
+          return {
+            gw: v.name,
+            version: v.runs?.version ?? "-",
+            p95: duration["p(95)"].toFixed(1),
+            cv,
+            med: duration.med.toFixed(1),
+            p99: duration["p(99)"].toFixed(1),
+            cpu,
+            ranked,
+            busy: formatBusy(v.stats?.usage),
+            requests,
+            memory,
+            notes: note,
+          };
+        }
+
         return {
           gw: v.name,
           version: v.runs?.version ?? "-",
           rps: `${heldBack ? "≥ " : ""}${Math.round(v.rps)}`,
-          ranked: bottleneck ? (bottleneck.ranked ? "yes" : "no") : "-",
+          ranked,
           limitedBy: bottleneck?.limited_by ?? "-",
           busy: formatBusy(v.stats?.usage),
           range: spread
             ? `${Math.round(spread.worst_rps)} - ${Math.round(spread.best_rps)}`
             : "-",
-          cv: spread ? `${spread.cv_pct.toFixed(1)}%` : "-",
-          requests: `${v.jsonSummary.metrics.http_reqs.values.count} total, ${v.jsonSummary.metrics.http_req_failed.values.passes} failed`,
-          duration: `avg: ${Math.round(
-            v.jsonSummary.metrics.http_req_duration.values.avg
-          )}ms, p95: ${Math.round(
-            v.jsonSummary.metrics.http_req_duration.values["p(95)"]
+          cv,
+          requests,
+          duration: `avg: ${Math.round(duration.avg)}ms, p95: ${Math.round(
+            duration["p(95)"]
           )}ms`,
-          memory: v.stats ? `${v.stats.mem_max} MB` : "-",
-          notes: [
-            notes.length === 0 ? "✅" : "❌ " + notes.join(", "),
-            ...(remarks.length > 0 ? ["⚠️ " + remarks.join(", ")] : []),
-          ].join(" "),
+          cpu,
+          memory,
+          notes: note,
         };
       }),
       {
-        columns: [
-          { name: "Gateway" },
-          { name: "Version" },
-          { name: "RPS ⬇️", align: "center" },
-          { name: "Ranked", align: "center" },
-          { name: "Limited by", align: "center" },
-          { name: "CPUs busy: gateway / subgraphs / k6 (%)", align: "center" },
-          { name: "Worst - best RPS", align: "center" },
-          { name: "CV", align: "center" },
-          { name: "Requests", align: "center" },
-          { name: "Duration", align: "center" },
-          { name: "Peak memory", align: "center" },
-          { name: "Notes", align: "left" },
-        ],
+        columns: fixedRate
+          ? [
+              { name: "Gateway" },
+              { name: "Version" },
+              { name: "p95 (ms) ⬆️", align: "center" },
+              { name: "CV", align: "center" },
+              { name: "p50 (ms)", align: "center" },
+              { name: "p99 (ms)", align: "center" },
+              { name: "CPU per request (ms)", align: "center" },
+              { name: "Ranked", align: "center" },
+              { name: "CPUs busy: gateway / subgraphs / k6 (%)", align: "center" },
+              { name: "Requests", align: "center" },
+              { name: "Peak memory", align: "center" },
+              { name: "Notes", align: "left" },
+            ]
+          : [
+              { name: "Gateway" },
+              { name: "Version" },
+              { name: "RPS ⬇️", align: "center" },
+              { name: "Ranked", align: "center" },
+              { name: "Limited by", align: "center" },
+              { name: "CPUs busy: gateway / subgraphs / k6 (%)", align: "center" },
+              { name: "Worst - best RPS", align: "center" },
+              { name: "CV", align: "center" },
+              { name: "Requests", align: "center" },
+              { name: "Duration", align: "center" },
+              { name: "CPU per request (ms)", align: "center" },
+              { name: "Peak memory", align: "center" },
+              { name: "Notes", align: "left" },
+            ],
       }
     ),
     NEWLINE,
@@ -695,45 +762,10 @@ async function generateReport(artifactsRootPath: string) {
   ];
 
   const markdown = markdownLines.join("\n");
-  writeFileSync("result.md", markdown);
-  writeFileSync("report.vega.json", JSON.stringify(vega, null, 2));
+  writeFileSync(`${mode}_result.md`, markdown);
 }
 
-const artifactsRootPath = process.argv[2] || __dirname;
-
-generateReport(artifactsRootPath).catch(e => {
+generateReport(process.argv[2]).catch((e) => {
   console.error(e);
   process.exit(1);
 });
-
-import { globSync } from "node:fs";
-
-if (!process.env.SCENARIO_ARTIFACTS_PREFIX?.includes("delay")) {
-  const dataCsvs = globSync(join(artifactsRootPath, "*/data.csv"));
-
-  let allLines: string[] = [];
-  let headerLine: string | null = null;
-  for (const dataCsvPath of dataCsvs) {
-    if (dataCsvPath.includes("/" + process.env.SCENARIO_ARTIFACTS_PREFIX!)) {
-      const dirName = dataCsvPath.split("/").slice(-2, -1)[0];
-      console.log(`Found CSV at path: ${dataCsvPath} on dir ${dirName}`);
-      const gatewayName = dirName.replaceAll(process.env.SCENARIO_ARTIFACTS_PREFIX!, "");
-      console.log(`Processing CSV for gateway ${gatewayName} at path ${dataCsvPath}`);
-      const csvStr = readFileSync(dataCsvPath, "utf-8");
-      const csvLines = csvStr.split("\n").filter((line) => line.trim() !== "");
-      headerLine = csvLines[0];
-      const dataLines = csvLines.slice(1).filter((line) => line.trim() !== "").map(line => `${gatewayName},${line}`);
-      allLines.push(...dataLines);
-    }
-  }
-  if (!headerLine) {
-    headerLine = "Seconds,VUs,RPS,P95_ms,Req_success_rate,Total_CPU,Total_RSS_KB";
-  }
-
-  headerLine = `Gateway,${headerLine}`;
-
-  const finalCsv = [headerLine, ...allLines].join("\n");
-  const loadMode = process.env.SCENARIO_ARTIFACTS_PREFIX?.includes("constant") ? "constant" : "stress";
-  const outFile = `${loadMode}-data.csv`;
-  writeFileSync(join(__dirname, "..", "website", outFile), finalCsv);
-}

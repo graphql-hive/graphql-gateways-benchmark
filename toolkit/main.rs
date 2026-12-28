@@ -1,6 +1,7 @@
 mod machine;
 mod monitor;
 mod usage;
+mod website;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -10,13 +11,14 @@ use serde::{Deserialize, Serialize};
 use sonic_rs::{JsonContainerTrait, JsonValueTrait};
 
 use machine::Machine;
-use usage::{Bottleneck, Usage};
+use usage::{Bottleneck, Load, Usage};
 
 #[derive(Serialize, Deserialize)]
 struct Stats {
     mem_max: i64,
     cpu_max: f64,
     p99_9: f64,
+    p99: f64,
     p95: f64,
     p90: f64,
     min: f64,
@@ -26,11 +28,11 @@ struct Stats {
     count: i64,
     rps: f64,
     success_rate: f64,
-    // Missing in files written before these were added.
-    #[serde(default)]
+    /// CPU time that the gateway needed for a request.
+    cpu_ms_per_request: Option<f64>,
+    load: Load,
     usage: Option<Usage>,
-    #[serde(default)]
-    bottleneck: Option<Bottleneck>,
+    bottleneck: Bottleneck,
 }
 
 /// Latency percentiles in ms. Every value is NaN (`null` in the stats file)
@@ -115,16 +117,25 @@ fn main() {
                 .as_ref(),
         );
     } else if &args[1] == "aggregate" {
-        aggregate(&args[2]);
+        aggregate(&args[2], args.get(3).and_then(|s| s.parse().ok()));
     } else if &args[1] == "summary" {
-        summary();
-    } else if &args[1] == "data" {
-        data();
+        summary(
+            args.get(2).map(|s| s.as_str()).unwrap_or("results"),
+            args.get(3..).unwrap_or_default(),
+        );
+    } else if &args[1] == "website" {
+        exit_on_error(website::run(Path::new(&args[2]), Path::new(&args[3])));
+    } else if &args[1] == "smoke" {
+        smoke(&args[2], &args[3..]);
     } else if &args[1] == "planning-report" {
         planning_report(&args[2], PlanningScenario::from_arg(args.get(3)));
     } else if &args[1] == "planning-summary" {
         planning_summary(
-            args.get(2).map(|s| s.as_str()).unwrap_or("gateways"),
+            Path::new(
+                args.get(2)
+                    .map(|s| s.as_str())
+                    .unwrap_or("results/planning"),
+            ),
             PlanningScenario::from_arg(args.get(3)),
         );
     } else {
@@ -132,10 +143,11 @@ fn main() {
         eprintln!("Usage: cargo run -p toolkit machine <machine.json> [--gateway-cpus <list>] [--subgraphs-cpus <list>] [--k6-cpus <list>]");
         eprintln!("Usage: cargo run -p toolkit usage <run-dir> [machine.json]");
         eprintln!("Usage: cargo run -p toolkit report <run-dir> [machine.json]");
-        eprintln!("Usage: cargo run -p toolkit aggregate <gateway-dir>");
-        eprintln!("Usage: cargo run -p toolkit summary");
-        eprintln!("Usage: cargo run -p toolkit data");
-        eprintln!("Usage: cargo run -p toolkit planning-report <gateway-dir> [default|large]");
+        eprintln!("Usage: cargo run -p toolkit aggregate <result-dir> [warmup-seconds]");
+        eprintln!("Usage: cargo run -p toolkit summary [results-dir] [mode]...");
+        eprintln!("Usage: cargo run -p toolkit website <results-dir> <results.json>");
+        eprintln!("Usage: cargo run -p toolkit smoke <results-dir> <gateway>...");
+        eprintln!("Usage: cargo run -p toolkit planning-report <result-dir> [default|large]");
         eprintln!("Usage: cargo run -p toolkit planning-summary [dir] [default|large]");
     }
 }
@@ -161,7 +173,11 @@ fn parse_flags(args: &[String]) -> Result<HashMap<String, String>, String> {
 
 /// The CPU sets of the gateway, the subgraphs and k6.
 fn role_cpus(flags: &HashMap<String, String>) -> Result<[Vec<u32>; 3], String> {
-    let cpus = |name: &str| flags.get(name).map_or(Ok(Vec::new()), |v| parse_cpu_list(v));
+    let cpus = |name: &str| {
+        flags
+            .get(name)
+            .map_or(Ok(Vec::new()), |v| parse_cpu_list(v))
+    };
     Ok([
         cpus("gateway-cpus")?,
         cpus("subgraphs-cpus")?,
@@ -186,7 +202,7 @@ fn parse_cpu_list(list: &str) -> Result<Vec<u32>, String> {
     Ok(cpus)
 }
 
-/// Files of the median run that are copied to the gateway directory.
+/// Files of the median run that are copied to the result directory.
 const RUN_FILES: [&str; 7] = [
     "data.csv",
     "resources.csv",
@@ -202,24 +218,31 @@ const RUN_FILES: [&str; 7] = [
 struct RunSummary {
     run: u32,
     rps: f64,
+    med: f64,
     p95: f64,
+    p99: f64,
     p99_9: f64,
     cpu_max: f64,
     mem_max: i64,
     success_rate: f64,
+    cpu_ms_per_request: Option<f64>,
+    load: Load,
     usage: Option<Usage>,
-    bottleneck: Option<Bottleneck>,
+    bottleneck: Bottleneck,
 }
 
 /// All measured runs of one gateway (runs.json).
 #[derive(Serialize, Deserialize)]
 struct RunsReport {
+    warmup_seconds: Option<u64>,
     measured_runs: usize,
+    /// "rps", or "p95" at a fixed rate, where the RPS is always the same.
+    median_by: String,
     median_run: u32,
     median_rps: f64,
     best_rps: f64,
     worst_rps: f64,
-    /// Sample standard deviation of the per-run RPS, as a percentage of the median RPS.
+    /// Sample standard deviation of `median_by` across the runs, as a percentage of the median.
     cv_pct: f64,
     /// Content of version.txt (written by install.sh), if present.
     version: Option<String>,
@@ -234,13 +257,13 @@ fn read_version(gateway_dir: &std::path::Path) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Reads runs/<n>/stats.json, picks the median run by RPS and copies its files
-/// to the gateway directory, so everything that reads data.csv, k6_summary.*
+/// Reads runs/<n>/stats.json, picks the median run and copies its files to the
+/// result directory, so everything that reads data.csv, k6_summary.*
 /// or stats.json from there sees one real run. Writes the spread across all
 /// runs to runs.json.
-fn aggregate(gateway_dir: &str) {
-    let gateway_dir = std::path::Path::new(gateway_dir);
-    let runs_dir = gateway_dir.join("runs");
+fn aggregate(result_dir: &str, warmup_seconds: Option<u64>) {
+    let result_dir = std::path::Path::new(result_dir);
+    let runs_dir = result_dir.join("runs");
     let mut runs: Vec<RunSummary> = Vec::new();
 
     for entry in std::fs::read_dir(&runs_dir)
@@ -258,11 +281,15 @@ fn aggregate(gateway_dir: &str) {
         runs.push(RunSummary {
             run,
             rps: stats.rps,
+            med: stats.med,
             p95: stats.p95,
+            p99: stats.p99,
             p99_9: stats.p99_9,
             cpu_max: stats.cpu_max,
             mem_max: stats.mem_max,
             success_rate: stats.success_rate,
+            cpu_ms_per_request: stats.cpu_ms_per_request,
+            load: stats.load,
             usage: stats.usage,
             bottleneck: stats.bottleneck,
         });
@@ -273,69 +300,71 @@ fn aggregate(gateway_dir: &str) {
     }
     runs.sort_by_key(|r| r.run);
 
+    let fixed_rate = runs[0].load.rate.is_some();
+    let metric = |r: &RunSummary| if fixed_rate { r.p95 } else { r.rps };
+
     // With an even number of runs there is no middle one; take the upper of the
     // two so the reported numbers still come from a run that happened.
-    let mut by_rps: Vec<&RunSummary> = runs.iter().collect();
-    by_rps.sort_by(|a, b| a.rps.total_cmp(&b.rps));
-    let median = by_rps[by_rps.len() / 2].clone();
-    let worst_rps = by_rps[0].rps;
-    let best_rps = by_rps[by_rps.len() - 1].rps;
+    let mut sorted: Vec<&RunSummary> = runs.iter().collect();
+    sorted.sort_by(|a, b| metric(a).total_cmp(&metric(b)));
+    let median = sorted[sorted.len() / 2].clone();
+    let rps = || runs.iter().map(|r| r.rps);
+    let worst_rps = rps().fold(f64::INFINITY, f64::min);
+    let best_rps = rps().fold(0.0, f64::max);
 
-    let cv_pct = if runs.len() > 1 && median.rps > 0.0 {
+    let cv_pct = if runs.len() > 1 && metric(&median) > 0.0 {
         let n = runs.len() as f64;
-        let mean = runs.iter().map(|r| r.rps).sum::<f64>() / n;
-        let variance = runs.iter().map(|r| (r.rps - mean).powi(2)).sum::<f64>() / (n - 1.0);
-        variance.sqrt() / median.rps * 100.0
+        let mean = runs.iter().map(metric).sum::<f64>() / n;
+        let variance = runs.iter().map(|r| (metric(r) - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        variance.sqrt() / metric(&median) * 100.0
     } else {
         0.0
     };
 
-    let version = read_version(gateway_dir);
+    let version = read_version(result_dir);
 
     for file in RUN_FILES {
         let from = runs_dir.join(median.run.to_string()).join(file);
-        let to = gateway_dir.join(file);
+        let to = result_dir.join(file);
         if from.exists() {
             std::fs::copy(&from, &to).unwrap_or_else(|_| {
                 panic!("Unable to copy {} to {}", from.display(), to.display())
             });
-        } else {
-            // Never leave a file of an earlier test next to this run's files.
-            let _ = std::fs::remove_file(&to);
         }
     }
 
-    println!("| Run | RPS | P95 (ms) | P99.9 (ms) | Gateway CPU (max %) | Gateway MEM (max MB) | Success Rate (%) | Limited by |");
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!("| Run | RPS | p50 (ms) | p95 (ms) | p99.9 (ms) | CPU per request (ms) | Memory (max MB) | Success (%) | Limited by |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for r in &runs {
         println!(
-            "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {:.2} | {} |",
+            "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {} | {:.2} | {} |",
             r.run,
             r.rps,
+            r.med,
             r.p95,
             r.p99_9,
-            r.cpu_max,
+            optional(r.cpu_ms_per_request, 3),
             r.mem_max,
             r.success_rate * 100.0,
-            limited_by(&r.bottleneck)
+            r.bottleneck.limited_by.name()
         );
     }
     println!();
     println!(
-        "Median run: {} ({:.2} RPS). Best {:.2}, worst {:.2}, CV {:.1}%. Version: {}",
+        "Median run: {} ({:.2} RPS, p95 {:.2} ms). CV of the {} {:.1}%. Version: {}",
         median.run,
         median.rps,
-        best_rps,
-        worst_rps,
+        median.p95,
+        if fixed_rate { "p95" } else { "RPS" },
         cv_pct,
         version.as_deref().unwrap_or("unknown")
     );
-    if let Some(bottleneck) = &median.bottleneck {
-        bottleneck.print();
-    }
+    median.bottleneck.print();
 
     let report = RunsReport {
+        warmup_seconds,
         measured_runs: runs.len(),
+        median_by: if fixed_rate { "p95" } else { "rps" }.to_string(),
         median_run: median.run,
         median_rps: median.rps,
         best_rps,
@@ -345,135 +374,233 @@ fn aggregate(gateway_dir: &str) {
         runs,
     };
     std::fs::write(
-        gateway_dir.join("runs.json"),
+        result_dir.join("runs.json"),
         sonic_rs::to_string_pretty(&report).unwrap(),
     )
     .expect("Unable to write runs.json");
 }
 
-fn limited_by(bottleneck: &Option<Bottleneck>) -> &'static str {
-    bottleneck.as_ref().map_or("-", |b| b.limited_by.name())
+fn optional(value: Option<f64>, digits: usize) -> String {
+    value.map_or("-".to_string(), |v| format!("{v:.digits$}"))
 }
 
-fn data() {
-    // collect gateways/*/data.csv
-    let gateways = std::fs::read_dir("gateways").unwrap();
+/// The modes of test.sh, and what they are called in the summary. Their results
+/// are in `<results-dir>/<mode>/<gateway>/`.
+const LOAD_MODES: [(&str, &str); 4] = [
+    ("constant", "Maximum throughput"),
+    ("rate", "Fixed request rate"),
+    ("delay", "Slow subgraphs"),
+    ("stress", "Stress"),
+];
+const PLANNING_MODES: [(&str, PlanningScenario); 2] = [
+    ("planning", PlanningScenario::Default),
+    ("planning-large", PlanningScenario::Large),
+];
 
-    let mut buffer = String::new();
-    let mut wrote_header = false;
+/// The gateway directories in `<results-dir>/<mode>/`, sorted by name.
+fn gateway_dirs(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let mut dirs: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
 
-    for gateway in gateways {
-        if let Ok(gateway) = gateway {
-            if !gateway.metadata().unwrap().is_dir() {
-                continue;
-            }
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    sonic_rs::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
 
-            let gateway_name = gateway.file_name().into_string().unwrap();
-            let csv = std::fs::read_to_string(&format!("{}/data.csv", gateway.path().display()));
-            if csv.is_err() {
-                continue;
-            }
-            let csv: String = csv.unwrap();
-            let lines = csv.lines();
-            for (index, line) in lines.enumerate() {
-                if index == 0 {
-                    if !wrote_header {
-                        buffer.push_str("Gateway,");
-                        buffer.push_str(line);
-                        buffer.push_str("\n");
-                        wrote_header = true;
-                    }
-                } else {
-                    buffer.push_str(&gateway_name);
-                    buffer.push_str(",");
-                    buffer.push_str(line);
-                    buffer.push_str("\n");
-                }
-            }
+struct LoadResult {
+    gateway: String,
+    stats: Stats,
+    runs: RunsReport,
+    machine: Option<Machine>,
+}
+
+/// The results of `<results-dir>/<mode>/`. Best first: by p95 at a fixed rate, by
+/// RPS otherwise. Gateways with failed requests go last, because failing is fast.
+fn load_results(dir: &Path) -> Vec<LoadResult> {
+    let mut results: Vec<LoadResult> = gateway_dirs(dir)
+        .into_iter()
+        .filter_map(|(gateway, dir)| {
+            Some(LoadResult {
+                gateway,
+                stats: read_json(&dir.join("stats.json"))?,
+                runs: read_json(&dir.join("runs.json"))?,
+                machine: Machine::read(&dir.join("machine.json")),
+            })
+        })
+        .collect();
+    results.sort_by(|a, b| {
+        (a.stats.success_rate < 1.0)
+            .cmp(&(b.stats.success_rate < 1.0))
+            .then(if a.stats.load.rate.is_some() {
+                a.stats.p95.total_cmp(&b.stats.p95)
+            } else {
+                b.stats.rps.total_cmp(&a.stats.rps)
+            })
+    });
+    results
+}
+
+/// Prints the results of some modes, or of all of them.
+fn summary(results_dir: &str, modes: &[String]) {
+    let results_dir = Path::new(results_dir);
+    let wanted = |mode: &str| modes.is_empty() || modes.iter().any(|m| m == mode);
+    let mut found = false;
+    for (mode, title) in LOAD_MODES.into_iter().filter(|(mode, _)| wanted(mode)) {
+        let results = load_results(&results_dir.join(mode));
+        if !results.is_empty() {
+            found = true;
+            println!("## {title} (mode={mode})\n");
+            print_load_table(results);
+            println!();
         }
     }
-
-    std::fs::write("data.csv", buffer).unwrap();
+    for (mode, scenario) in PLANNING_MODES.into_iter().filter(|(mode, _)| wanted(mode)) {
+        let dir = results_dir.join(mode);
+        if gateway_dirs(&dir)
+            .iter()
+            .any(|(_, dir)| dir.join(scenario.stats_file()).exists())
+        {
+            found = true;
+            println!("## {} (mode={mode})\n", scenario.title());
+            planning_summary(&dir, scenario);
+        }
+    }
+    if !found {
+        eprintln!("No results in {}", results_dir.display());
+        std::process::exit(1);
+    }
 }
 
-fn summary() {
-    // collect gateways/*/stats.json
-    let gateways = std::fs::read_dir("gateways").unwrap();
-    let mut reports: Vec<(String, Stats, Option<RunsReport>)> = Vec::new();
-    for gateway in gateways {
-        if let Ok(gateway) = gateway {
-            if !gateway.metadata().unwrap().is_dir() {
-                continue;
-            }
+fn print_load_table(results: Vec<LoadResult>) {
+    let settings = results[0].stats.load.settings();
+    println!("{settings}.\n");
+    if let Some(machine) = results
+        .iter()
+        .filter_map(|r| r.machine.as_ref())
+        .find(|machine| !machine.pinned())
+    {
+        println!(
+            "⚠️ NOT COMPARABLE: {}. Use these numbers only to check that things work.\n",
+            machine.not_pinned_reason()
+        );
+    }
 
-            let stats_path = gateway.path().join("stats.json");
-            let Ok(stats) = std::fs::read_to_string(stats_path) else {
-                continue;
-            };
-            let stats: Stats = sonic_rs::from_str(&stats).unwrap();
-            let runs: Option<RunsReport> =
-                std::fs::read_to_string(gateway.path().join("runs.json"))
-                    .ok()
-                    .and_then(|raw| sonic_rs::from_str(&raw).ok());
-            reports.push((
-                gateway.file_name().to_string_lossy().into_owned(),
-                stats,
-                runs,
+    println!("| Gateway | Version | RPS | p50 (ms) | p95 (ms) | p99 (ms) | CPU per request (ms) | Memory (max MB) | Success (%) | Ranked | Limited by | Runs | CV (%) |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    let mut notes = Vec::new();
+    for result in &results {
+        // Results stay until the same test runs again.
+        let other = result.stats.load.settings();
+        if other != settings {
+            notes.push(format!(
+                "- {} ran with other settings: {other}",
+                result.gateway
             ));
         }
     }
-
-    // Highest RPS first. Gateways with failed requests go last: failing is fast.
-    reports.sort_by(|a, b| {
-        (a.1.success_rate < 1.0)
-            .cmp(&(b.1.success_rate < 1.0))
-            .then(b.1.rps.total_cmp(&a.1.rps))
-    });
-
-    println!("| Gateway | Version | RPS | Ranked | Limited by | Runs | CV (%) | P99.9 (ms) | P95 (ms) | Count | CPU (max %) | MEM (max MB) | Success Rate (%) |");
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    let mut not_ranked = Vec::new();
-    for (name, stats, runs) in reports {
-        let ranked = match &stats.bottleneck {
-            Some(Bottleneck { ranked: true, .. }) => "yes",
-            Some(Bottleneck {
-                reason: Some(reason),
-                ..
-            }) => {
-                not_ranked.push(format!("- {name}: {reason}"));
-                "no"
-            }
-            _ => "-",
-        };
-        let version = runs
-            .as_ref()
-            .and_then(|r| r.version.as_deref())
-            .unwrap_or("-");
-        let measured_runs = runs.as_ref().map_or(1, |r| r.measured_runs);
-        let cv = match &runs {
-            Some(r) if r.measured_runs > 1 => format!("{:.1}", r.cv_pct),
-            _ => "-".to_string(),
-        };
+    for LoadResult {
+        gateway,
+        stats,
+        runs,
+        ..
+    } in &results
+    {
         println!(
-            "| {} | {} | {:.2} | {} | {} | {} | {} | {:.2} | {:.2} | {} | {:.2} | {} | {:.2} |",
-            name,
-            version,
+            "| {} | {} | {:.0} | {:.2} | {:.2} | {:.2} | {} | {} | {:.2} | {} | {} | {} | {} |",
+            gateway,
+            runs.version.as_deref().unwrap_or("-"),
             stats.rps,
-            ranked,
-            limited_by(&stats.bottleneck),
-            measured_runs,
-            cv,
-            stats.p99_9,
+            stats.med,
             stats.p95,
-            stats.count,
-            stats.cpu_max,
+            stats.p99,
+            optional(stats.cpu_ms_per_request, 3),
             stats.mem_max,
-            stats.success_rate * 100.0
+            stats.success_rate * 100.0,
+            if stats.bottleneck.ranked { "yes" } else { "no" },
+            stats.bottleneck.limited_by.name(),
+            runs.measured_runs,
+            optional((runs.measured_runs > 1).then_some(runs.cv_pct), 1)
         );
+        if let Some(reason) = &stats.bottleneck.reason {
+            notes.push(format!("- {gateway} is not ranked: {reason}"));
+        }
+        for warning in &stats.bottleneck.warnings {
+            notes.push(format!("- {gateway}: {warning}"));
+        }
     }
-    if !not_ranked.is_empty() {
-        println!("\nNot ranked:\n{}", not_ranked.join("\n"));
+    if !notes.is_empty() {
+        println!("\n{}", notes.join("\n"));
     }
+}
+
+/// Did every mode work with every gateway? Prints a table without any numbers,
+/// because short runs have none that mean something. Exits with 1 if not.
+fn smoke(results_dir: &str, gateways: &[String]) {
+    let results_dir = Path::new(results_dir);
+    let mut failed = false;
+    let mut cell = |result: Result<String, String>| {
+        failed |= result.is_err();
+        result.unwrap_or_else(|problem| format!("❌ {problem}"))
+    };
+    let modes: Vec<&str> = (LOAD_MODES.iter().map(|(mode, _)| *mode))
+        .chain(PLANNING_MODES.iter().map(|(mode, _)| *mode))
+        .filter(|mode| results_dir.join(mode).is_dir())
+        .collect();
+
+    println!("| Gateway | {} |", modes.join(" | "));
+    println!("| --- |{}", " --- |".repeat(modes.len()));
+    for gateway in gateways {
+        let cells: Vec<String> = modes
+            .iter()
+            .map(|mode| cell(check(&results_dir.join(mode).join(gateway), mode)))
+            .collect();
+        println!("| {gateway} | {} |", cells.join(" | "));
+    }
+    if failed || modes.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+fn check(dir: &Path, mode: &str) -> Result<String, String> {
+    // See test.sh.
+    if mode == "planning-large" && dir.ends_with("hotchocolate") {
+        return Ok("not supported".to_string());
+    }
+    if let Some((_, scenario)) = PLANNING_MODES.iter().find(|(name, _)| *name == mode) {
+        let stats: PlanningStats =
+            read_json(&dir.join(scenario.stats_file())).ok_or("no result")?;
+        // Some gateways can't answer every query of the large supergraph. That
+        // is a result, not a problem with the benchmark.
+        return match stats.success_rate {
+            rate if rate >= 1.0 => Ok("✅".to_string()),
+            rate if rate > 0.0 => Ok(format!("⚠️ {:.0}% correct", rate * 100.0)),
+            _ => Err("no correct response".to_string()),
+        };
+    }
+    let stats: Stats = read_json(&dir.join("stats.json")).ok_or("no result")?;
+    if stats.success_rate < 1.0 {
+        return Err(format!("{:.2}% correct", stats.success_rate * 100.0));
+    }
+    let usage = stats.usage.ok_or("no resource samples")?;
+    if usage
+        .subgraph_cache
+        .is_some_and(|cache| cache.mismatches > 0)
+    {
+        return Err("the subgraphs' answers changed".to_string());
+    }
+    Ok("✅".to_string())
 }
 
 fn report(pwd: &str, machine: Option<&str>) {
@@ -508,60 +635,63 @@ fn report(pwd: &str, machine: Option<&str>) {
     let k6_stats_raw = read_file(&format!("{}/k6_summary.json", pwd));
     let k6_stats: sonic_rs::Value =
         sonic_rs::from_str(&k6_stats_raw).expect("Unable to parse k6_summary.json");
+    let metric = |name: &str, stat: &str| -> Option<f64> {
+        k6_stats
+            .get("metrics")?
+            .get(name)?
+            .get("values")?
+            .get(stat)?
+            .as_f64()
+    };
+    let required = |name: &str, stat: &str| {
+        metric(name, stat).unwrap_or_else(|| panic!("No {name} {stat} in k6_summary.json"))
+    };
+    let duration = |stat: &str| required("http_req_duration", stat);
+    // k6 leaves out counters that never counted anything.
+    let count = |name: &str| metric(name, "count").unwrap_or(0.0) as u64;
+    let setting = |name: &str| k6_stats.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
 
-    let k6_stats = k6_stats.as_object().unwrap();
-    let metrics = k6_stats.get(&"metrics").unwrap().as_object().unwrap();
-    let http_req_duration = metrics
-        .get(&"http_req_duration")
-        .unwrap()
-        .as_object()
-        .unwrap()
-        .get(&"values")
-        .unwrap()
-        .as_object()
-        .unwrap();
-
-    let http_reqs = metrics
-        .get(&"http_reqs")
-        .unwrap()
-        .as_object()
-        .unwrap()
-        .get(&"values")
-        .unwrap()
-        .as_object()
-        .unwrap();
-
-    let success_rate = metrics
-        .get(&"success_rate")
-        .unwrap()
-        .as_object()
-        .unwrap()
-        .get(&"values")
-        .unwrap()
-        .as_object()
-        .unwrap();
-
-    let success_rate = success_rate.get(&"rate").unwrap().as_f64().unwrap();
+    let load = Load {
+        mode: k6_stats
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        seconds: setting("seconds"),
+        vus: setting("vus"),
+        rate: k6_stats.get("rate").and_then(|v| v.as_f64()),
+        subgraph_delay_ms: setting("subgraph_delay_ms"),
+        requests: count("http_reqs"),
+        dropped: count("dropped_iterations"),
+        users_started: count("users_started"),
+        users_answered: count("users_answered"),
+    };
+    let success_rate = required("success_rate", "rate");
+    let rps = required("http_reqs", "rate");
     let machine = machine.and_then(|path| Machine::read(Path::new(path)));
     let usage = usage::read(Path::new(pwd));
-    let bottleneck = usage::classify(usage.as_ref(), machine.as_ref(), success_rate);
+    let bottleneck = usage::classify(usage.as_ref(), machine.as_ref(), &load, success_rate);
     bottleneck.print();
 
     let stats = Stats {
         mem_max: max_mem,
         cpu_max: max_cpu,
-        med: http_req_duration.get(&"med").unwrap().as_f64().unwrap(),
-        max: http_req_duration.get(&"max").unwrap().as_f64().unwrap(),
-        p90: http_req_duration.get(&"p(90)").unwrap().as_f64().unwrap(),
-        p95: http_req_duration.get(&"p(95)").unwrap().as_f64().unwrap(),
-        p99_9: http_req_duration.get(&"p(99.9)").unwrap().as_f64().unwrap(),
-        avg: http_req_duration.get(&"avg").unwrap().as_f64().unwrap(),
-        min: http_req_duration.get(&"min").unwrap().as_f64().unwrap(),
-        count: http_reqs.get(&"count").unwrap().as_i64().unwrap(),
-        rps: http_reqs.get(&"rate").unwrap().as_f64().unwrap(),
+        med: duration("med"),
+        max: duration("max"),
+        p90: duration("p(90)"),
+        p95: duration("p(95)"),
+        p99: duration("p(99)"),
+        p99_9: duration("p(99.9)"),
+        avg: duration("avg"),
+        min: duration("min"),
+        count: load.requests as i64,
+        rps,
         success_rate,
+        // 100% is one CPU, so 1% is 10 ms per second.
+        cpu_ms_per_request: usage.as_ref().map(|u| u.gateway.cpu_pct * 10.0 / rps),
+        load,
         usage,
-        bottleneck: Some(bottleneck),
+        bottleneck,
     };
 
     std::fs::write(
@@ -641,7 +771,11 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
     };
 
     let plan = |tier: &str| -> Option<PlanShape> {
-        let plan = summary.get(&"plans")?.as_object()?.get(&tier)?.as_object()?;
+        let plan = summary
+            .get(&"plans")?
+            .as_object()?
+            .get(&tier)?
+            .as_object()?;
         Some(PlanShape {
             fetches: plan.get(&"fetches")?.as_u64()?,
             subgraphs: plan.get(&"subgraphs")?.as_u64()?,
@@ -688,32 +822,21 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
 
 /// Collects `<dir>/*/planning_stats.json` (or `planning_large_stats.json`) and
 /// prints one table per query tier.
-/// When `SCENARIO_ARTIFACTS_PREFIX` is set (CI artifacts), it is stripped from
-/// the directory names.
-fn planning_summary(dir: &str, scenario: PlanningScenario) {
-    let prefix = env::var("SCENARIO_ARTIFACTS_PREFIX").unwrap_or_default();
+fn planning_summary(dir: &Path, scenario: PlanningScenario) {
     let mut reports: Vec<(String, Option<String>, PlanningStats)> = Vec::new();
     let mut machines: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        if !entry.metadata().unwrap().is_dir() {
-            continue;
-        }
-        let Ok(raw) =
-            std::fs::read_to_string(entry.path().join(scenario.stats_file()))
-        else {
+    for (name, dir) in gateway_dirs(dir) {
+        let Some(stats) = read_json(&dir.join(scenario.stats_file())) else {
             continue;
         };
-        let stats: PlanningStats = sonic_rs::from_str(&raw).unwrap();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let name = name.strip_prefix(&prefix).unwrap_or(&name).to_string();
-        if let Some(machine) = Machine::read(&entry.path().join("machine.json")) {
+        if let Some(machine) = Machine::read(&dir.join("machine.json")) {
             machines
                 .entry(machine.description())
                 .or_default()
                 .push(name.clone());
         }
-        reports.push((name, read_version(&entry.path()), stats));
+        reports.push((name, read_version(&dir), stats));
     }
 
     // CI can give every gateway another machine.
@@ -761,7 +884,9 @@ fn print_planning_tables(
         println!("Planning overhead (cold - warm), in ms:");
         println!();
         println!("| Gateway | Version | p50 | p75 | p90 | p95 | p99 | p99.9 | max | Cold p50 | Cold p99 | Warm p50 | Warm p99 | Success Rate (%) |");
-        println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+        println!(
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        );
         for (name, version, t, success_rate) in rows {
             let o = &t.overhead;
             println!(

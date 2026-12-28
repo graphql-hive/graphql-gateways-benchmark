@@ -1,48 +1,45 @@
+# Runs bench.sh in one job, so on one machine, and reports the results: in the
+# summary of the workflow run, and as a comment on a pull request. The caller has
+# to allow the latter with `pull-requests: write`. website.yaml uses the artifact
+# with the results.
 on:
   workflow_call:
     inputs:
-      scenarioName:
+      name:
+        description: Unique in the workflow run
         type: string
         required: true
+      modes:
+        description: Modes of test.sh, separated by spaces
+        type: string
+        required: true
+      gateways:
+        description: Separated by spaces; empty for all
+        type: string
+        default: ""
       runner:
-        type: string
-        required: true
-      mode:
-        type: string
-        required: true
-      gateway:
-        type: string
-        required: true
-      vu:
-        type: number
-        required: true
-      time:
         type: string
         required: true
       profile:
         description: Name of the file in profiles/ with the CPUs of each role
         type: string
         required: true
-      memoryLimit:
-        type: string
-        required: true
-      subgraphDelay:
-        type: number
-        default: 0
-      fork:
-        type: number
-        required: true
       runs:
-        description: Measured runs for the constant and stress modes; the median is reported
+        description: Measured runs of the load tests; the median is reported
         type: number
-        default: 1
-      waitForUrl:
-        type: string
+        default: 5
+      seconds:
+        description: Duration of each measured run
+        type: number
+        default: 60
 
 jobs:
-  test:
-    runs-on: ${{ startsWith(inputs.runner, '{') && fromJSON(inputs.runner) || inputs.runner }}
-    name: ${{ inputs.gateway }}
+  bench:
+    runs-on: ${{ inputs.runner }}
+    name: bench
+    timeout-minutes: 360
+    permissions:
+      contents: read
     steps:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -51,7 +48,7 @@ jobs:
         uses: the-guild-org/shared-config/setup@v1
         with:
           node-version-file: .node-version
-          # The install scripts would download Chrome, which nothing here uses.
+          # Nothing here needs the install scripts of the dependencies.
           install-command: npm install --ignore-scripts
 
       # Built once by build.template.yaml: subgraphs, toolkit and Apollo Router v3.
@@ -63,47 +60,96 @@ jobs:
 
       - run: chmod +x target/release/subgraphs target/release/toolkit target/release/apollo-router-v3
 
+      - id: versions
+        run: echo "k6=$(cat .k6-version)" >> "$GITHUB_OUTPUT"
+
       - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
+        with:
+          k6-version: ${{ steps.versions.outputs.k6 }}
 
-      - name: install
-        run: ./install.sh
-        working-directory: gateways/${{ inputs.gateway }}
+      # Also installs the gateways.
+      - name: benchmark
+        run: ./bench.sh $GATEWAYS
         env:
-          SKIP_BUILD: 1
-
-      - name: run benchmark (${{ inputs.time }})
-        timeout-minutes: 600
-        run: make test gateway=${{ inputs.gateway }} mode=${{ inputs.mode }}
-        env:
-          BENCH_VUS: ${{ inputs.vu }}
-          BENCH_OVER_TIME: ${{ inputs.time }}
+          GATEWAYS: ${{ inputs.gateways }}
+          BENCH_MODES: ${{ inputs.modes }}
           BENCH_RUNS: ${{ inputs.runs }}
-          MEM_LIMIT: ${{ inputs.memoryLimit }}
+          MEASURE_SECONDS: ${{ inputs.seconds }}
           BENCH_PROFILE: ${{ inputs.profile }}
-          SUBGRAPH_DELAY_MS: ${{ inputs.subgraphDelay }}
-          FORK: ${{ inputs.fork }}
-          WAIT_FOR_URL: ${{ inputs.waitForUrl }}
+          SKIP_NPM_INSTALL: 1
           SKIP_BUILD: 1
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
-        if: always()
+        if: ${{ !cancelled() }}
         with:
-          name: ${{ inputs.scenarioName }}_${{ inputs.gateway }}
-          path: |
-            gateways/${{ inputs.gateway }}/k6_summary.json
-            gateways/${{ inputs.gateway }}/k6_summary.txt
-            gateways/${{ inputs.gateway }}/gateway_log.txt
-            gateways/${{ inputs.gateway }}/data.csv
-            gateways/${{ inputs.gateway }}/resources.csv
-            gateways/${{ inputs.gateway }}/stats.json
-            gateways/${{ inputs.gateway }}/runs.json
-            gateways/${{ inputs.gateway }}/runs/
-            gateways/${{ inputs.gateway }}/version.txt
-            gateways/${{ inputs.gateway }}/machine.json
-            gateways/${{ inputs.gateway }}/error_responses.jsonl
-            gateways/${{ inputs.gateway }}/k6_planning_summary.json
-            gateways/${{ inputs.gateway }}/k6_planning_summary.txt
-            gateways/${{ inputs.gateway }}/planning_stats.json
-            gateways/${{ inputs.gateway }}/k6_planning_large_summary.json
-            gateways/${{ inputs.gateway }}/k6_planning_large_summary.txt
-            gateways/${{ inputs.gateway }}/planning_large_stats.json
+          name: results-${{ inputs.name }}
+          path: results/
+          # For "Re-run failed jobs".
+          overwrite: true
+
+  report:
+    needs: bench
+    # Also when a gateway failed, for the results of the others.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    name: report
+    steps:
+      - name: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: download results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: results-${{ inputs.name }}
+          path: results
+
+      - name: download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: binaries
+          path: target/release
+
+      - name: setup node
+        uses: the-guild-org/shared-config/setup@v1
+        with:
+          node-version-file: .node-version
+          # Nothing here needs the install scripts of the dependencies.
+          install-command: npm install --ignore-scripts
+
+      - name: apply patches
+        run: npx patch-package
+
+      - name: generate reports
+        run: |
+          chmod +x target/release/toolkit
+          ./scripts/report.sh results
+          for mode in $MODES; do
+            if [ -f "${mode}_result.md" ]; then
+              cat "${mode}_result.md"
+              echo
+            fi
+          done > report.md
+          if [ "$BENCH_RESULT" != success ]; then
+            printf '\n> ⚠️ At least one test failed, so results are missing. See the "benchmark" step of the [workflow run](%s).\n' "$RUN_URL" >> report.md
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+        env:
+          MODES: ${{ inputs.modes }}
+          BENCH_RESULT: ${{ needs.bench.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CF_IMAGES_LINK: ${{ secrets.CF_IMAGES_LINK }}
+          CF_IMAGES_TOKEN: ${{ secrets.CF_IMAGES_TOKEN }}
+
+      # The token of a pull request from a fork can't write comments.
+      - name: comment on the pull request
+        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          header: ${{ inputs.name }}
+          path: report.md
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: report-${{ inputs.name }}
+          path: report.md
+          overwrite: true
