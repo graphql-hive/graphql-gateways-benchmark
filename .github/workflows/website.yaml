@@ -42,7 +42,7 @@ jobs:
       RUN: ${{ inputs.run }}
     steps:
       - name: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: check that the run can be published
         if: inputs.run
@@ -58,7 +58,7 @@ jobs:
 
       - name: download new results
         if: inputs.preview || inputs.run
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: results-*
           merge-multiple: true
@@ -95,7 +95,7 @@ jobs:
         if: ${{ !inputs.preview }}
         run: jq -e '.scenarios | length > 0' website/results.json
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: website-results
           path: website/results.json
