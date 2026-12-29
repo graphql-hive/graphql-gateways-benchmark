@@ -7,8 +7,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "vega": "6.4.4",
-    "vega-lite": "6.5.0",
     "tablemark": "4.1.0",
     "tsx": "4.23.16",
     "typescript": "6.0.3",

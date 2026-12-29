@@ -31,7 +31,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/benchmark.template.yaml
-    secrets: inherit
     with:
       name: ${{ matrix.mode }}
       modes: ${{ matrix.mode }}

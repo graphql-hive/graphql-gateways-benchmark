@@ -49,8 +49,8 @@ jobs:
         run: |
           # The title is the run-name in federation-v1.workflow.yaml.
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"\(.path): \(.display_title), \(.conclusion)"')
-          if [ "$run" != ".github/workflows/federation-v1.workflow.yaml: all gateways on benchmark-runner-1, success" ]; then
-            echo "::error::Run $RUN is not a successful run of federation-v1 with all gateways on benchmark-runner-1. It is $run"
+          if [ "$run" != ".github/workflows/federation-v1.workflow.yaml: all gateways on physical-benchmark-machine, success" ]; then
+            echo "::error::Run $RUN is not a successful run of federation-v1 with all gateways on physical-benchmark-machine. It is $run"
             exit 1
           fi
         env:
