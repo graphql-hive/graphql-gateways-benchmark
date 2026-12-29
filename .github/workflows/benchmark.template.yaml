@@ -1,7 +1,5 @@
-# Runs bench.sh in one job, so on one machine, and reports the results: in the
-# summary of the workflow run, and as a comment on a pull request. The caller has
-# to allow the latter with `pull-requests: write`. website.yaml uses the artifact
-# with the results.
+# Runs bench.sh in one job, so on one machine, and reports the results in the
+# summary of the workflow run. website.yaml uses the artifact with the results.
 on:
   workflow_call:
     inputs:
@@ -24,37 +22,36 @@ on:
         description: Name of the file in profiles/ with the CPUs of each role
         type: string
         required: true
-      runs:
-        description: Measured runs of the load tests; the median is reported
-        type: number
-        default: 5
-      seconds:
-        description: Duration of each measured run
-        type: number
-        default: 60
+      quick:
+        description: Only check that everything works. The numbers mean nothing
+        type: boolean
+        default: false
 
 jobs:
   bench:
     runs-on: ${{ inputs.runner }}
     name: bench
     # All load tests take up to 6 hours, with the longest cooldowns.
-    timeout-minutes: 480
+    timeout-minutes: ${{ inputs.quick && 30 || 480 }}
     permissions:
       contents: read
     steps:
       - name: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Not the shared setup action, because that one needs npm on the machine,
+      # which a self-hosted runner may not have.
       - name: setup node
-        uses: the-guild-org/shared-config/setup@v1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          # Nothing here needs the install scripts of the dependencies.
-          install-command: npm install --ignore-scripts
+
+      # Nothing here needs the install scripts of the dependencies.
+      - run: npm install --ignore-scripts
 
       # Built once by build.template.yaml: subgraphs, toolkit and Apollo Router v3.
       - name: download binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binaries
           path: target/release
@@ -64,7 +61,7 @@ jobs:
       - id: versions
         run: echo "k6=$(cat .k6-version)" >> "$GITHUB_OUTPUT"
 
-      - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
         with:
           k6-version: ${{ steps.versions.outputs.k6 }}
 
@@ -74,17 +71,16 @@ jobs:
         env:
           GATEWAYS: ${{ inputs.gateways }}
           BENCH_MODES: ${{ inputs.modes }}
-          BENCH_RUNS: ${{ inputs.runs }}
-          MEASURE_SECONDS: ${{ inputs.seconds }}
+          BENCH_QUICK: ${{ inputs.quick && '1' || '' }}
           BENCH_PROFILE: ${{ inputs.profile }}
           SKIP_NPM_INSTALL: 1
           SKIP_BUILD: 1
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: results-${{ inputs.name }}
-          path: results/
+          path: ${{ inputs.quick && 'results-quick' || 'results' }}/
           # For "Re-run failed jobs".
           overwrite: true
 
@@ -96,16 +92,16 @@ jobs:
     name: report
     steps:
       - name: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: download results
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: results-${{ inputs.name }}
           path: results
 
       - name: download binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binaries
           path: target/release
@@ -121,32 +117,28 @@ jobs:
         run: |
           chmod +x target/release/toolkit
           ./scripts/report.sh results
-          for mode in $MODES; do
-            if [ -f "${mode}_result.md" ]; then
-              cat "${mode}_result.md"
-              echo
+          {
+            if [ "$QUICK" = true ]; then
+              printf '> This only checks that everything works. The tests are too short, so the numbers mean nothing.\n\n'
             fi
-          done > report.md
+            for mode in $MODES; do
+              if [ -f "${mode}_result.md" ]; then
+                cat "${mode}_result.md"
+                echo
+              fi
+            done
+          } > report.md
           if [ "$BENCH_RESULT" != success ]; then
             printf '\n> ⚠️ At least one test failed, so results are missing. See the "benchmark" step of the [workflow run](%s).\n' "$RUN_URL" >> report.md
           fi
           cat report.md >> "$GITHUB_STEP_SUMMARY"
         env:
           MODES: ${{ inputs.modes }}
+          QUICK: ${{ inputs.quick }}
           BENCH_RESULT: ${{ needs.bench.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          CF_IMAGES_LINK: ${{ secrets.CF_IMAGES_LINK }}
-          CF_IMAGES_TOKEN: ${{ secrets.CF_IMAGES_TOKEN }}
 
-      # The token of a pull request from a fork can't write comments.
-      - name: comment on the pull request
-        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          header: ${{ inputs.name }}
-          path: report.md
-
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report-${{ inputs.name }}
           path: report.md

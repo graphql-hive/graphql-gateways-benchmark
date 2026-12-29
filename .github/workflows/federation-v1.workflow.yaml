@@ -3,21 +3,25 @@
 # preview of the website; website.yaml publishes it.
 name: federation-v1
 # website.yaml checks this name before it publishes a run.
-run-name: ${{ inputs.gateways || 'all gateways' }} on ${{ inputs.runner }}
+run-name: ${{ inputs.gateways || 'all gateways' }} on ${{ inputs.runner }}${{ inputs.quick && ', quick' || '' }}
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Only results of benchmark-runner-1 with all gateways can be published
+        description: Only results of physical-benchmark-machine with all gateways can be published
         type: choice
         options:
-          - benchmark-runner-1
+          - physical-benchmark-machine
           - ubuntu-22.04
-        default: benchmark-runner-1
+        default: physical-benchmark-machine
       gateways:
         description: Separated by spaces; empty for all
         type: string
         default: ""
+      quick:
+        description: Only check that everything works, in 20 to 40 minutes. The numbers mean nothing
+        type: boolean
+        default: false
 
 concurrency:
   # Two runs on one machine would disturb each other.
@@ -43,14 +47,14 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/benchmark.template.yaml
-    secrets: inherit
     with:
       name: ${{ matrix.name }}
       modes: ${{ matrix.modes }}
       gateways: ${{ inputs.gateways }}
       runner: ${{ inputs.runner }}
-      # Every other runner has a profile with its own name.
-      profile: ${{ inputs.runner == 'ubuntu-22.04' && 'github-hosted' || inputs.runner }}
+      # The file in profiles/ for the CPU of each runner.
+      profile: ${{ inputs.runner == 'physical-benchmark-machine' && 'ryzen-9950x' || 'github-hosted' }}
+      quick: ${{ inputs.quick }}
 
   website:
     needs: [build, benchmark]

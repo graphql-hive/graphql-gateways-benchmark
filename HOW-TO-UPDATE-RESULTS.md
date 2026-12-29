@@ -1,14 +1,42 @@
 ## How to publish new results?
 
-1. Run [federation-v1](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) on `main`. Leave `runner` and `gateways` as they are. It takes about 5 hours.
+1. Run [federation-v1](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) on `main`. Leave the inputs as they are. It takes about 5 hours.
 2. Open the preview of the website. The link is in the summary of the run.
 3. Run [website](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/website.yaml) on `main`, with `run` set to the ID of the run: the number in its URL, also in its summary. The first time, also select `fresh`.
 
 This updates [the-guild.dev/graphql/hive/federation-gateway-performance](https://the-guild.dev/graphql/hive/federation-gateway-performance). Nothing is committed.
 
-Runs with another runner or only some gateways get a preview too, but can't be published. The same is true if a test failed: use `Re-run failed jobs` within 7 days, which only repeats the load tests or query planning, whichever failed.
+Runs with another runner, only some gateways or `quick` get a preview too, but can't be published. The same is true if a test failed: use `Re-run failed jobs` within 7 days, which only repeats the load tests or query planning, whichever failed.
 
 If you start another run meanwhile, it waits. A third one replaces the one that waits.
+
+## How to set up the machine?
+
+The runner is an AMD Ryzen 9 9950X with Linux and the label `physical-benchmark-machine`. [`profiles/ryzen-9950x.env`](profiles/ryzen-9950x.env) says which CPUs k6, the subgraphs and the gateway get. The workflow installs Node, k6 and the gateways by itself.
+
+1. Keep the CPUs at a constant speed, also after a reboot:
+
+   ```bash
+   sudo tee /etc/systemd/system/benchmark-cpu.service > /dev/null <<'EOF'
+   [Unit]
+   Description=Constant CPU speed for benchmarks
+
+   [Service]
+   Type=oneshot
+   ExecStart=/bin/sh -c 'echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor && echo 0 > /sys/devices/system/cpu/cpufreq/boost'
+
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+   sudo systemctl enable --now benchmark-cpu
+   ```
+
+   If it fails because there is no file `boost`, turn off Core Performance Boost in the BIOS.
+
+2. Run nothing else on it, no other runner either.
+3. Run [federation-v1](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) with `quick` selected. It takes 20 to 40 minutes. The log of the "benchmark" step starts with a check of the machine: fix its warnings.
+
+This repository is public, and a pull request can change the workflows, so it could run its own code on this machine. Under Settings > Actions > General, require approval for all external contributors, and don't approve a run before you read what the pull request changes.
 
 ## How to deploy a change to the website?
 

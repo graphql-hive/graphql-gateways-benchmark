@@ -6,6 +6,6 @@
   },
   "dependencies": {
     "@graphql-hive/gateway": "3.4.0",
-    "graphql": "16.14.0"
+    "graphql": "16.15.0"
   }
 }

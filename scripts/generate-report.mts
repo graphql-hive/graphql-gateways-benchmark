@@ -1,54 +1,8 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "fs";
 import { basename, join, resolve } from "path";
 import { tablemark } from "tablemark";
-import * as vl from "vega-lite";
-import * as v from "vega";
 
 const NEWLINE = "\n";
-
-const {
-  CF_IMAGES_LINK,
-  CF_IMAGES_TOKEN,
-  GITHUB_RUN_ID = "local",
-} = process.env;
-
-async function uploadImageToCloudflare(filename: string, filePath: string) {
-  if (!CF_IMAGES_LINK) {
-    console.warn("CF_IMAGES_LINK is not set, skipping image upload");
-    return null;
-  }
-  if (!existsSync(filePath)) {
-    console.warn(`Image file not found, skipping upload: ${filePath}`);
-    return null;
-  }
-  console.log("Uploading image to cloudflare");
-  const buffer = readFileSync(filePath);
-  const blob = new Blob([buffer], { type: "image/png" });
-  const form = new FormData();
-
-  form.append("file", blob, filename);
-
-  const res = await fetch(CF_IMAGES_LINK!, {
-    method: "POST",
-    body: form,
-    headers: {
-      Authorization: `Bearer ${CF_IMAGES_TOKEN}`,
-    },
-  });
-
-  console.log(`Got a response from cloudflare (status=${res.status})`);
-
-  if (!res.ok) {
-    console.error(`Failed to upload image to Cloudflare: ${res.statusText}`);
-    return null;
-  }
-
-  const data = await res.json();
-  const url = data.result.variants[0];
-
-  console.log(`Image ${filename} uploaded to Cloudflare: ${url}`);
-  return data.result.variants[0];
-}
 
 function notEmpty<TValue>(value: TValue | null | undefined): value is TValue {
   return value !== null && value !== undefined;
@@ -232,99 +186,6 @@ function readOptionalJson<T>(filePath: string): T | null {
     : null;
 }
 
-function readCsv(filePath: string): Array<Record<string, string>> {
-  if (!existsSync(filePath)) {
-    return [];
-  }
-  const [header, ...lines] = readFileSync(filePath, "utf8").trim().split("\n");
-  const names = header.split(",");
-  return lines.map((line) => {
-    const values = line.split(",");
-    return Object.fromEntries(names.map((name, i) => [name, values[i] ?? ""]));
-  });
-}
-
-async function renderSvg(spec: vl.TopLevelSpec) {
-  const view = new v.View(v.parse(vl.compile(spec).spec), { renderer: "none" });
-  return view.toSVG();
-}
-
-// How the median run went, second by second.
-function runChartSpec(directory: string): vl.TopLevelSpec | null {
-  const load = readCsv(join(directory, "data.csv"));
-  const resources = readCsv(join(directory, "resources.csv"));
-  if (load.length === 0 || resources.length === 0) {
-    return null;
-  }
-
-  const points = (
-    rows: Array<Record<string, string>>,
-    column: string,
-    name: string,
-    scale = 1
-  ) =>
-    rows
-      .filter((row) => row[column])
-      .map((row) => ({
-        seconds: Number(row.Seconds),
-        name,
-        value: Number(row[column]) * scale,
-      }));
-  const lines = (title: string, values: ReturnType<typeof points>) => ({
-    width: 600,
-    height: 120,
-    data: { values },
-    mark: { type: "line" as const },
-    encoding: {
-      x: {
-        field: "seconds",
-        type: "quantitative" as const,
-        title: "Seconds",
-      },
-      y: { field: "value", type: "quantitative" as const, title },
-      color: { field: "name", type: "nominal" as const, title: null },
-    },
-  });
-
-  return {
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
-    background: "white",
-    resolve: { scale: { color: "independent" } },
-    vconcat: [
-      lines("Requests/s", points(load, "RPS", "requests/s")),
-      lines("Duration (ms)", points(load, "Avg_ms", "average")),
-      lines("CPUs busy (%)", [
-        ...points(resources, "Gateway_Busy", "gateway"),
-        ...points(resources, "Subgraphs_Busy", "subgraphs"),
-        ...points(resources, "K6_Busy", "k6"),
-      ]),
-      lines(
-        "Gateway memory (MB)",
-        points(resources, "Gateway_RSS_KB", "memory", 1 / 1024)
-      ),
-    ],
-  };
-}
-
-async function uploadRunChart(name: string, directory: string) {
-  // A missing chart is no reason to lose the report.
-  try {
-    const spec = runChartSpec(directory);
-    if (!spec) {
-      return null;
-    }
-    const filePath = join(directory, "report.svg");
-    writeFileSync(filePath, await renderSvg(spec));
-    return await uploadImageToCloudflare(
-      `${GITHUB_RUN_ID}-${name}-report.svg`,
-      filePath
-    );
-  } catch (error) {
-    console.error(`Unable to draw the chart of ${name}:`, error);
-    return null;
-  }
-}
-
 function formatSummary(title: string, content: string) {
   return `<details>
   <summary>${title}</summary>
@@ -333,7 +194,7 @@ function formatSummary(title: string, content: string) {
   </details>`;
 }
 
-async function generateReport(resultsPath: string) {
+function generateReport(resultsPath: string) {
   const mode = basename(resolve(resultsPath));
   const scenario = scenarios[mode];
   if (!scenario) {
@@ -345,43 +206,38 @@ async function generateReport(resultsPath: string) {
     .filter((r) => r.isDirectory())
     .map((r) => r.name);
 
-  const reportsData = await Promise.all(
-    gateways.map(async (name) => {
-      const fullPath = join(resultsPath, name);
-      console.log(`Processing directory: ${fullPath}`);
-      const jsonSummaryFilePath = join(fullPath, "./k6_summary.json");
+  const reportsData = gateways.map((name) => {
+    const fullPath = join(resultsPath, name);
+    console.log(`Processing directory: ${fullPath}`);
+    const jsonSummaryFilePath = join(fullPath, "./k6_summary.json");
 
-      if (!existsSync(jsonSummaryFilePath)) {
-        console.warn(
-          `Could not find k6_summary.json in ${fullPath}! Skipping...`
-        );
+    if (!existsSync(jsonSummaryFilePath)) {
+      console.warn(
+        `Could not find k6_summary.json in ${fullPath}! Skipping...`
+      );
 
-        return null;
-      }
+      return null;
+    }
 
-      const txtSummaryFilePath = join(fullPath, "./k6_summary.txt");
+    const txtSummaryFilePath = join(fullPath, "./k6_summary.txt");
 
-      const chartUrl = await uploadRunChart(`${mode}-${name}`, fullPath);
+    const jsonSummary = JSON.parse(readFileSync(jsonSummaryFilePath, "utf8"));
 
-      const jsonSummary = JSON.parse(readFileSync(jsonSummaryFilePath, "utf8"));
-
-      return {
-        name,
-        path: fullPath,
-        jsonSummary,
-        txtSummary: readFileSync(txtSummaryFilePath, "utf8"),
-        rps: Math.floor(jsonSummary.metrics.http_reqs.values.rate),
-        p95: jsonSummary.metrics.http_req_duration.values["p(95)"] as number,
-        chartUrl,
-        vus: jsonSummary.vus,
-        seconds: jsonSummary.seconds,
-        rate: jsonSummary.rate,
-        runs: readOptionalJson<RunsReport>(join(fullPath, "./runs.json")),
-        stats: readOptionalJson<RunStats>(join(fullPath, "./stats.json")),
-        machine: readOptionalJson<Machine>(join(fullPath, "./machine.json")),
-      };
-    })
-  );
+    return {
+      name,
+      path: fullPath,
+      jsonSummary,
+      txtSummary: readFileSync(txtSummaryFilePath, "utf8"),
+      rps: Math.floor(jsonSummary.metrics.http_reqs.values.rate),
+      p95: jsonSummary.metrics.http_req_duration.values["p(95)"] as number,
+      vus: jsonSummary.vus,
+      seconds: jsonSummary.seconds,
+      rate: jsonSummary.rate,
+      runs: readOptionalJson<RunsReport>(join(fullPath, "./runs.json")),
+      stats: readOptionalJson<RunStats>(join(fullPath, "./stats.json")),
+      machine: readOptionalJson<Machine>(join(fullPath, "./machine.json")),
+    };
+  });
   // Lowest latency first at a fixed rate, otherwise highest RPS. Gateways with
   // failed requests go last: failing is fast.
   const hasFailures = (r: { stats: RunStats | null }) =>
@@ -398,54 +254,6 @@ async function generateReport(resultsPath: string) {
   }
 
   console.log(`Found ${validReportsData.length} valid reports`);
-
-  const vega: vl.TopLevelSpec = {
-    width: 600,
-    height: 400,
-    background: null as any,
-    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
-    description: "",
-    data: {
-      values: validReportsData.map((v) => {
-        return {
-          "gateway-setup": v.name,
-          rps: v.rps,
-          p95: v.p95,
-          ranked: v.stats?.bottleneck?.ranked ? "ranked" : "not ranked",
-        };
-      }),
-    },
-    mark: "bar",
-    encoding: {
-      x: {
-        field: "gateway-setup",
-        type: "nominal",
-        sort: fixedRate ? "y" : "-y",
-      },
-      y: {
-        field: fixedRate ? "p95" : "rps",
-        title: fixedRate ? "p95 latency (ms)" : "RPS",
-        type: "quantitative",
-      },
-      color: {
-        field: "ranked",
-        type: "nominal",
-        title: null,
-        scale: {
-          domain: ["ranked", "not ranked"],
-          range: ["#4c78a8", "#bab0ac"],
-        },
-      },
-    },
-  };
-
-  const chartPath = join(resultsPath, "report.svg");
-  writeFileSync(chartPath, await renderSvg(vega));
-
-  const reportChartUrl = await uploadImageToCloudflare(
-    `${GITHUB_RUN_ID}-${mode}-report.svg`,
-    chartPath
-  );
 
   const markdownLines: string[] = [
     `## ${scenario.title} (\`${mode}\`)`,
@@ -471,10 +279,6 @@ async function generateReport(resultsPath: string) {
     describeMachines(validReportsData),
     NEWLINE,
     "### Comparison",
-    NEWLINE,
-    reportChartUrl
-      ? `<img src="${reportChartUrl}" alt="Comparison" />`
-      : "**no-chart-available**",
     NEWLINE,
     tablemark(
       validReportsData.map((v) => {
@@ -749,14 +553,6 @@ async function generateReport(resultsPath: string) {
             info.txtSummary,
             "```",
             NEWLINE,
-            ...(info.chartUrl
-              ? [
-                  "**Over time** (median run)",
-                  NEWLINE,
-                  `<img src="${info.chartUrl}" alt="Requests, duration, CPU and memory over time" />`,
-                  NEWLINE,
-                ]
-              : []),
           ].join("\n")
         )
       )
@@ -767,7 +563,4 @@ async function generateReport(resultsPath: string) {
   writeFileSync(`${mode}_result.md`, markdown);
 }
 
-generateReport(process.argv[2]).catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+generateReport(process.argv[2]);

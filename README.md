@@ -103,7 +103,7 @@ BENCH_PROFILE=github-hosted make bench gateway=hive-router
 | `COOLDOWN_CELSIUS` | Temperature that the CPU should have before a run (default: `50`). See [Cooldown and CPU boost](#cooldown-and-cpu-boost) |
 | `BENCH_RATE` | Requests per second in `mode=rate`. Every gateway has to be able to answer this many (default: `50`) |
 
-All of them also work as environment variables, which win over the profile. `make doctor` prints which CPUs each role gets. In CI, the profile has the same name as the runner, so moving to another machine means a new file in `profiles/` and a new option in `federation-v1.workflow.yaml`.
+All of them also work as environment variables, which win over the profile. `make doctor` prints which CPUs each role gets. The published results use `ryzen-9950x`, where every gateway gets two physical cores, and pull requests use `github-hosted`, where it gets one CPU. Moving to another machine means a new file in `profiles/`, and a new `runner` and `profile` in `federation-v1.workflow.yaml`.
 
 ## Cooldown and CPU boost
 
@@ -113,7 +113,9 @@ With **CPU boost** (Intel calls it Turbo Boost), a CPU runs above its base clock
 
 ## Pull requests
 
-Every pull request runs all scenarios with all gateways, and gets one comment per scenario with the results. At the end, another comment links a preview of the website with them. It uses GitHub's own runners, with 3 runs of 30 seconds (60 for `stress`) instead of 5 of 60. The gateways of one scenario run one after the other on the same machine, so you can compare them with each other. Don't compare them with another scenario, pull request or the published results: those may come from a different CPU.
+Every pull request gets a sanity check: all gateways in all scenarios, for a few seconds each, on GitHub's own runners. It is the same as `make bench quick=1` with the planning scenarios. A test fails if a gateway doesn't start, or if one of its responses is wrong. In `planning-large`, which some gateways can't answer completely, it only fails if all are wrong. One comment shows which tests passed, and another one links a preview of the website.
+
+The numbers of such a run mean nothing. To see what a change does to the performance, run the [`federation-v1` workflow](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) on the branch. Set `runner` to `ubuntu-22.04`, and `gateways` to the ones that matter: each takes about 30 minutes, plus query planning.
 
 ## Repeated runs
 
@@ -180,7 +182,7 @@ The averages are in `stats.json`, and the CI report draws the most important col
 
 - **The subgraphs answer repeated requests from memory** in the load tests. In `delay`, they wait 4 ms first. They return the same bytes for the same request anyway, and executing them takes more than twice the CPU time that a fast gateway needs for a request. They still receive, check (`Authorization`) and answer every request over HTTP. `subgraphs/cache.rs` only reuses a response after two real executions returned the same thing, and keeps executing one in 10,000 requests to compare. `subgraph_cache.json` has the counts, and a run gets a warning if less than 99% was answered from memory. `SUBGRAPH_CACHE=0` turns it off. The planning modes never use it: there, it would make the warm requests faster than the cold ones.
 - **k6 checks the status and size of every response**, but reads only some of them: the first of every size per virtual user, everything that failed, and one in 500 of the rest. In practice, a wrong response has another size, so it gets read and counted as failed.
-- **No other service runs on the machine.** The monitor uses k6's CPUs, and the charts in the CI report are drawn afterwards, on another machine.
+- **No other service runs on the machine.** The monitor uses k6's CPUs, and CI writes the reports afterwards, on another machine.
 
 ## Query Planning Benchmark
 
