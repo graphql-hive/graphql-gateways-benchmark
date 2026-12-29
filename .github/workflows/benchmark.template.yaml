@@ -1,7 +1,5 @@
-# Runs bench.sh in one job, so on one machine, and reports the results: in the
-# summary of the workflow run, and as a comment on a pull request. The caller has
-# to allow the latter with `pull-requests: write`. website.yaml uses the artifact
-# with the results.
+# Runs bench.sh in one job, so on one machine, and reports the results in the
+# summary of the workflow run. website.yaml uses the artifact with the results.
 on:
   workflow_call:
     inputs:
@@ -24,21 +22,17 @@ on:
         description: Name of the file in profiles/ with the CPUs of each role
         type: string
         required: true
-      runs:
-        description: Measured runs of the load tests; the median is reported
-        type: number
-        default: 5
-      seconds:
-        description: Duration of each measured run
-        type: number
-        default: 60
+      quick:
+        description: Only check that everything works. The numbers mean nothing
+        type: boolean
+        default: false
 
 jobs:
   bench:
     runs-on: ${{ inputs.runner }}
     name: bench
     # All load tests take up to 6 hours, with the longest cooldowns.
-    timeout-minutes: 480
+    timeout-minutes: ${{ inputs.quick && 30 || 480 }}
     permissions:
       contents: read
     steps:
@@ -74,8 +68,7 @@ jobs:
         env:
           GATEWAYS: ${{ inputs.gateways }}
           BENCH_MODES: ${{ inputs.modes }}
-          BENCH_RUNS: ${{ inputs.runs }}
-          MEASURE_SECONDS: ${{ inputs.seconds }}
+          BENCH_QUICK: ${{ inputs.quick && '1' || '' }}
           BENCH_PROFILE: ${{ inputs.profile }}
           SKIP_NPM_INSTALL: 1
           SKIP_BUILD: 1
@@ -84,7 +77,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: results-${{ inputs.name }}
-          path: results/
+          path: ${{ inputs.quick && 'results-quick' || 'results' }}/
           # For "Re-run failed jobs".
           overwrite: true
 
@@ -121,30 +114,28 @@ jobs:
         run: |
           chmod +x target/release/toolkit
           ./scripts/report.sh results
-          for mode in $MODES; do
-            if [ -f "${mode}_result.md" ]; then
-              cat "${mode}_result.md"
-              echo
+          {
+            if [ "$QUICK" = true ]; then
+              printf '> This only checks that everything works. The tests are too short, so the numbers mean nothing.\n\n'
             fi
-          done > report.md
+            for mode in $MODES; do
+              if [ -f "${mode}_result.md" ]; then
+                cat "${mode}_result.md"
+                echo
+              fi
+            done
+          } > report.md
           if [ "$BENCH_RESULT" != success ]; then
             printf '\n> ⚠️ At least one test failed, so results are missing. See the "benchmark" step of the [workflow run](%s).\n' "$RUN_URL" >> report.md
           fi
           cat report.md >> "$GITHUB_STEP_SUMMARY"
         env:
           MODES: ${{ inputs.modes }}
+          QUICK: ${{ inputs.quick }}
           BENCH_RESULT: ${{ needs.bench.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           CF_IMAGES_LINK: ${{ secrets.CF_IMAGES_LINK }}
           CF_IMAGES_TOKEN: ${{ secrets.CF_IMAGES_TOKEN }}
-
-      # The token of a pull request from a fork can't write comments.
-      - name: comment on the pull request
-        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          header: ${{ inputs.name }}
-          path: report.md
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

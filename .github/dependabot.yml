@@ -1,5 +1,5 @@
-# Every pull request runs the full benchmark, so updates are grouped. The gateways
-# have groups of their own, to see what an update changes in their results.
+# Every pull request tests all gateways, so updates are grouped. The gateways have
+# groups of their own, so that a broken one doesn't hold up the other updates.
 #
 # A group is either for new versions (the default) or for security updates. Without
 # a `security` group, every vulnerable package gets a pull request of its own, also
