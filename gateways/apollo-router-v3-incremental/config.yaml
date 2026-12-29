@@ -12,5 +12,6 @@ traffic_shaping:
 headers:
     all:
         request:
-            - propagate:
-                  named: authorization
+            operations:
+                - propagate:
+                      named: authorization
