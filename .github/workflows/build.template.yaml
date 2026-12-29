@@ -8,14 +8,14 @@ jobs:
     name: build
     steps:
       - name: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: setup rust
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
 
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: build subgraphs and toolkit
         run: cargo build --release -p subgraphs -p toolkit
@@ -26,7 +26,7 @@ jobs:
 
       # Compiling it takes about 10 minutes, and it only changes with its commit.
       - id: apollo-router-v3
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/release/apollo-router-v3
           key: apollo-router-v3-ubuntu-22.04-${{ hashFiles('gateways/apollo-router-v3/install.sh', 'scripts/install-apollo-router-from-source.sh') }}
@@ -37,7 +37,7 @@ jobs:
           (cd gateways/apollo-router-v3 && ./install.sh)
           cp gateways/apollo-router-v3/router target/release/apollo-router-v3
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binaries
           # As long as it should be possible to use "Re-run failed jobs".
