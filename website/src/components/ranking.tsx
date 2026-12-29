@@ -3,7 +3,6 @@ import {
   format,
   formatMs,
   formatShort,
-  heldBack,
   isPlanning,
   mainMetric,
   type Gateway,
@@ -14,9 +13,6 @@ import { cn } from "@/lib/utils";
 interface Row {
   gateway: Gateway;
   value: number | null;
-  /** Shown instead of a rank. */
-  problem: string | null;
-  prefix?: string;
   details: Array<[label: string, value: string]>;
 }
 
@@ -25,7 +21,6 @@ function toRows(scenario: Scenario): Row[] {
     return scenario.gateways.map((gateway) => ({
       gateway,
       value: gateway.overhead_ms,
-      problem: gateway.success_rate < 1 ? "requests failed" : null,
       details: gateway.queries.map((query) => [
         query.name,
         formatMs(query.overhead.p50),
@@ -36,8 +31,6 @@ function toRows(scenario: Scenario): Row[] {
   return scenario.gateways.map((gateway) => ({
     gateway,
     value: fixedRate ? gateway.p95 : gateway.rps,
-    problem: gateway.ranked ? null : "not ranked",
-    prefix: heldBack(gateway) && !fixedRate ? "≥ " : "",
     details:
       gateway.cv_pct === null
         ? []
@@ -53,8 +46,7 @@ export function Ranking({ scenario }: { scenario: Scenario }) {
   const metric = mainMetric(scenario);
   const rows = toRows(scenario);
   const max = Math.max(...rows.map((row) => row.value ?? 0), 0);
-  const anyProblem = rows.some((row) => row.problem);
-  let rank = 0;
+  const anyFailed = rows.some((row) => row.gateway.success_rate < 1);
 
   return (
     <Section
@@ -68,14 +60,14 @@ export function Ranking({ scenario }: { scenario: Scenario }) {
           {!isPlanning(scenario) &&
             scenario.settings.runs > 1 &&
             "Treat gateways that differ by less than their variation as equal."}
-          {anyProblem &&
-            " A gray bar is a result that can't be compared; the reason is below."}
+          {anyFailed &&
+            " Gateways with failed requests come last, with a gray bar."}
         </>
       }
     >
       <ol className="space-y-1">
-        {rows.map((row) => {
-          const position = row.problem ? null : ++rank;
+        {rows.map((row, i) => {
+          const failed = row.gateway.success_rate < 1;
           return (
             <li
               key={row.gateway.id}
@@ -83,14 +75,14 @@ export function Ranking({ scenario }: { scenario: Scenario }) {
               className="group hover:bg-muted/50 focus-visible:bg-muted/50 relative grid grid-cols-[1.5rem_1fr] items-center gap-x-3 gap-y-1 py-1.5 text-sm outline-none md:grid-cols-[1.5rem_16rem_1fr]"
             >
               <span className="text-muted-foreground text-right tabular-nums">
-                {position ?? "–"}
+                {i + 1}
               </span>
               <GatewayName gateway={row.gateway} />
               <div className="col-start-2 flex items-center gap-2 md:col-start-3">
                 <div
                   className={cn(
                     "h-4 min-w-0.5 shrink-0 rounded-r-[4px]!",
-                    row.problem ? "bg-series-muted" : "bg-series",
+                    failed ? "bg-series-muted" : "bg-series",
                   )}
                   // Leaves room for the text behind the longest bar.
                   style={{
@@ -98,12 +90,11 @@ export function Ranking({ scenario }: { scenario: Scenario }) {
                   }}
                 />
                 <span className="shrink-0 tabular-nums">
-                  {row.prefix}
                   {metric.unit === "ms" ? formatMs(row.value) : format(row.value)}
                 </span>
-                {row.problem && (
+                {failed && (
                   <span className="text-muted-foreground shrink-0 text-xs">
-                    {row.problem}
+                    requests failed
                   </span>
                 )}
               </div>

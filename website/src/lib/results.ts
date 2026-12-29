@@ -56,9 +56,7 @@ export interface LoadGateway extends Gateway {
   cpu_ms_per_request: number | null;
   rps_per_cpu: number | null;
   memory_mb: number;
-  ranked: boolean;
   limited_by: string;
-  reason: string | null;
   warnings: string[];
   gateway_busy: number | null;
   subgraphs_busy: number | null;
@@ -101,7 +99,6 @@ export interface PastRun {
     id: string;
     version: string | null;
     value: number | null;
-    ranked: boolean;
   }>;
 }
 
@@ -145,14 +142,6 @@ export function mainMetric(scenario: Scenario) {
   return scenario.settings.rate === null
     ? { name: "Requests per second", unit: "RPS", lowerIsBetter: false }
     : { name: "p95 latency", unit: "ms", lowerIsBetter: true };
-}
-
-/** Its own CPUs were not at their limit, so it can do at least this much. */
-export function heldBack(gateway: LoadGateway) {
-  return (
-    gateway.success_rate === 1 &&
-    (gateway.limited_by === "subgraphs" || gateway.limited_by === "k6")
-  );
 }
 
 /** What k6 did, in one sentence. */

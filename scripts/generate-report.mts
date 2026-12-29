@@ -13,8 +13,6 @@ type LimitedBy = "gateway" | "subgraphs" | "k6" | "rate" | "unknown";
 // What limited the throughput of a run, see toolkit/usage.rs.
 type Bottleneck = {
   limited_by: LimitedBy;
-  ranked: boolean;
-  reason: string | null;
   warnings: string[];
 };
 
@@ -272,10 +270,6 @@ function generateReport(resultsPath: string) {
       fixedRate ? "p95" : "RPS"
     } across the runs, relative to the median: when two gateways differ by less than that, treat them as equal.`,
     NEWLINE,
-    fixedRate
-      ? "A result is only ranked when the gateway answered every request, the CPUs of the subgraphs and of k6 were at most 75% busy, and nothing else took 5% or more of the gateway's CPUs."
-      : "A result is only ranked when the gateway was the limit: its CPUs were at least 95% busy, the CPUs of the subgraphs and of k6 at most 75%, nothing else took 5% or more of the gateway's CPUs, and no request failed. `≥` marks a gateway that was held back by the subgraphs or by k6, so it can do at least that much.",
-    NEWLINE,
     describeMachines(validReportsData),
     NEWLINE,
     "### Comparison",
@@ -329,14 +323,7 @@ function generateReport(resultsPath: string) {
         }
 
         const bottleneck = v.stats?.bottleneck;
-        const heldBack =
-          !hasFailures(v) &&
-          (bottleneck?.limited_by === "subgraphs" ||
-            bottleneck?.limited_by === "k6");
-        const remarks = [
-          ...(bottleneck?.reason && !hasFailures(v) ? [bottleneck.reason] : []),
-          ...(bottleneck?.warnings ?? []),
-        ];
+        const remarks = bottleneck?.warnings ?? [];
 
         const spread = v.runs && v.runs.measured_runs > 1 ? v.runs : null;
 
@@ -344,7 +331,6 @@ function generateReport(resultsPath: string) {
           notes.length === 0 ? "✅" : "❌ " + notes.join(", "),
           ...(remarks.length > 0 ? ["⚠️ " + remarks.join(", ")] : []),
         ].join(" ");
-        const ranked = bottleneck ? (bottleneck.ranked ? "yes" : "no") : "-";
         const cv = spread ? `${spread.cv_pct.toFixed(1)}%` : "-";
         const memory = v.stats ? `${v.stats.mem_max} MB` : "-";
         const requests = `${v.jsonSummary.metrics.http_reqs.values.count} total, ${v.jsonSummary.metrics.http_req_failed.values.passes} failed`;
@@ -360,7 +346,6 @@ function generateReport(resultsPath: string) {
             med: duration.med.toFixed(1),
             p99: duration["p(99)"].toFixed(1),
             cpu,
-            ranked,
             busy: formatBusy(v.stats?.usage),
             requests,
             memory,
@@ -371,8 +356,7 @@ function generateReport(resultsPath: string) {
         return {
           gw: v.name,
           version: v.runs?.version ?? "-",
-          rps: `${heldBack ? "≥ " : ""}${Math.round(v.rps)}`,
-          ranked,
+          rps: Math.round(v.rps),
           limitedBy: bottleneck?.limited_by ?? "-",
           busy: formatBusy(v.stats?.usage),
           range: spread
@@ -398,7 +382,6 @@ function generateReport(resultsPath: string) {
               { name: "p50 (ms)", align: "center" },
               { name: "p99 (ms)", align: "center" },
               { name: "CPU per request (ms)", align: "center" },
-              { name: "Ranked", align: "center" },
               { name: "CPUs busy: gateway / subgraphs / k6 (%)", align: "center" },
               { name: "Requests", align: "center" },
               { name: "Peak memory", align: "center" },
@@ -408,7 +391,6 @@ function generateReport(resultsPath: string) {
               { name: "Gateway" },
               { name: "Version" },
               { name: "RPS ⬇️", align: "center" },
-              { name: "Ranked", align: "center" },
               { name: "Limited by", align: "center" },
               { name: "CPUs busy: gateway / subgraphs / k6 (%)", align: "center" },
               { name: "Worst - best RPS", align: "center" },

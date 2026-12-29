@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { CheckIcon } from "lucide-react";
 import {
   ExternalLink,
   GatewayCell,
@@ -125,11 +124,9 @@ export function LoadResults({ scenario }: { scenario: LoadScenario }) {
         title="What limited each gateway"
         description={
           <>
-            {fixedRate
-              ? "A result is only ranked if the gateway answered every request, the CPUs of the subgraphs and of k6 had room left, and nothing else used the gateway's CPUs."
-              : "A result is only ranked if the gateway was the limit: its CPUs were busy, those of the subgraphs and of k6 had room left, nothing else used the gateway's CPUs, and no request failed."}{" "}
+            How busy the CPUs of each role were.{" "}
             <ExternalLink href={`${REPOSITORY}#what-limited-a-run`}>
-              The exact rules
+              How the limit is determined
             </ExternalLink>
           </>
         }
@@ -142,7 +139,7 @@ export function LoadResults({ scenario }: { scenario: LoadScenario }) {
               <TableHead className="text-right">Subgraphs CPUs</TableHead>
               <TableHead className="text-right">k6 CPUs</TableHead>
               <TableHead>Limited by</TableHead>
-              <TableHead>Ranked</TableHead>
+              <TableHead>Notes</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -164,17 +161,6 @@ export function LoadResults({ scenario }: { scenario: LoadScenario }) {
                     : gateway.limited_by}
                 </TableCell>
                 <TableCell className="min-w-64 space-y-1 whitespace-normal">
-                  {gateway.ranked ? (
-                    <div className="flex items-start gap-2">
-                      <CheckIcon
-                        aria-hidden
-                        className="text-good mt-0.5 size-4 shrink-0"
-                      />
-                      yes
-                    </div>
-                  ) : (
-                    <Warning>no: {gateway.reason}</Warning>
-                  )}
                   {gateway.warnings.map((warning) => (
                     <Warning key={warning}>{warning}</Warning>
                   ))}

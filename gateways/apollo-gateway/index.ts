@@ -6,12 +6,13 @@ import cluster from "cluster";
 import { availableParallelism } from "os";
 
 async function main() {
-  const forkCount = (process.env.FORK
+  const workers = process.env.FORK
     ? parseInt(process.env.FORK)
-    : availableParallelism()) - 1;
-  if (cluster.isPrimary && forkCount) {
-    console.log(`Forking ${forkCount} workers...`);
-    for (let i = 0; i < forkCount; i++) {
+    : availableParallelism();
+  // The primary process doesn't serve requests when it has workers.
+  if (cluster.isPrimary && workers > 1) {
+    console.log(`Forking ${workers} workers...`);
+    for (let i = 0; i < workers; i++) {
       cluster.fork();
     }
   } else {

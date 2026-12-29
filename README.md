@@ -153,11 +153,11 @@ The RPS of a gateway only says something about the gateway if nothing else was t
 | Label | When |
 | --- | --- |
 | `gateway` | The gateway's CPUs were at least 95% busy, and those of the subgraphs and k6 weren't |
-| `subgraphs` or `k6` | This role's CPUs (the busier one of the two) were at least 95% busy, or more than 75% while the gateway's were below 95%. The gateway can do at least this RPS, so the CI report shows it as `≥` |
+| `subgraphs` or `k6` | This role's CPUs (the busier one of the two) were at least 95% busy, or more than 75% while the gateway's were below 95%. The gateway can do at least this RPS |
 | `rate` | Only in `mode=rate`: the gateway answered everything that k6 sent. It isn't at its limit there, on purpose |
 | `unknown` | Nothing was at its limit (for example, a gateway that can't use all of its CPUs), or the roles weren't pinned to separate CPUs |
 
-A result is **ranked** only when the label is `gateway` or `rate`, the subgraphs and k6 were both at most 75% busy, neither other processes nor the hypervisor took 5% or more of the gateway's CPUs, no request failed, and the run took at least 30 seconds. Everything else is still listed, with the reason.
+Every gateway is ranked, whatever the label is. The reports add a note when something other than the gateway could have influenced a result: busy subgraphs or k6, or other processes or the hypervisor on the gateway's CPUs. Gateways with failed requests come last, because failing is often faster than answering.
 
 **Users who never got an answer** are a warning. When a gateway gets much more traffic than it can handle, some users of `stress` wait for the whole run. k6 doesn't count a request that never finished, so neither the latency nor the number of failed requests would show it.
 
@@ -176,7 +176,7 @@ Pinning needs `taskset`, so runs on macOS are always `unknown` and "not comparab
 
 And for the whole machine: `Pressure` (share of the time in which any thread waited for a CPU), `Throttled` (share of the time in which a cgroup CPU quota stopped us), `Loopback_MB_s`, `New_Connections_s`, `Open_Connections`, `Retransmits`, `Listen_Drops` and `Mem_Available_MB`. macOS only has `CPU` and `RSS_KB`.
 
-The averages are in `stats.json`, and the CI report draws the most important columns over time. The report also lists the CPU each gateway ran on. The published results come from one machine.
+The averages are in `stats.json`, and the website shows requests, latency, CPU and memory over time. The CI report also lists the CPU each gateway ran on. The published results come from one machine.
 
 ### Keeping the subgraphs and k6 out of the way
 

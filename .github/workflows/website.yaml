@@ -5,7 +5,7 @@
 # Started by hand, it publishes a run of federation-v1, or deploys the published
 # results again after a change to the website. Only on `main`: another branch gets
 # a preview. Called at the end of a benchmark, it makes a preview with the results
-# of that benchmark.
+# of that benchmark, or publishes them.
 name: website
 
 on:
@@ -16,11 +16,15 @@ on:
         type: string
         default: ""
       fresh:
-        description: Drop the published results and their history. Needed the first time
+        description: Drop the published results and their history
         type: boolean
         default: false
   workflow_call:
     inputs:
+      run:
+        description: ID of the workflow run that calls this
+        type: string
+        required: true
       preview:
         type: boolean
         required: true
@@ -43,9 +47,14 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A benchmark takes hours. Without this, publishing it would undo changes
+          # to the website that were made meanwhile.
+          ref: ${{ !inputs.preview && github.ref || '' }}
 
+      # federation-v1 checks its own run before it calls this.
       - name: check that the run can be published
-        if: inputs.run
+        if: inputs.run && inputs.run != github.run_id
         run: |
           # The title is the run-name in federation-v1.workflow.yaml.
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"\(.path): \(.display_title), \(.conclusion)"')
@@ -57,38 +66,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: download new results
-        if: inputs.preview || inputs.run
+        if: inputs.run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: results-*
           merge-multiple: true
           path: results
           # Without a token, it downloads from this workflow run.
-          run-id: ${{ inputs.run || github.run_id }}
-          github-token: ${{ inputs.run && github.token || '' }}
+          run-id: ${{ inputs.run }}
+          github-token: ${{ inputs.run != github.run_id && github.token || '' }}
 
       # The numbers of a pull request can't be compared with the published ones.
       - name: download published results
         if: ${{ !github.event.pull_request && !inputs.fresh }}
         run: |
           # Its exit code doesn't matter: some versions of curl return 0 when all
-          # retries failed, and Cloudflare answers with the page if there is no
-          # such file.
-          curl -fsS --retry 5 "$PUBLISHED" -o website/results.json || true
-          if ! jq -e .scenarios website/results.json > /dev/null 2>&1; then
-            rm -f website/results.json
-            if [ "$PREVIEW" = true ]; then
-              echo "::warning::Can't read $PUBLISHED, so this preview has no earlier runs."
-            else
-              echo "::error::Can't read $PUBLISHED. Continuing would lose the history. If nothing is published yet, select 'fresh'."
-              exit 1
-            fi
+          # retries failed.
+          answer=$(curl -sS --retry 5 -w '%{http_code} %{content_type}' "$PUBLISHED" -o website/results.json || true)
+          if [[ "$answer" == "200 "* ]] && jq -e .scenarios website/results.json > /dev/null 2>&1; then
+            exit 0
+          fi
+          rm -f website/results.json
+          if [[ "$answer" == "200 text/html"* ]]; then
+            # Cloudflare answers with the page if there is no such file.
+            echo "::notice::Nothing is published yet, so there are no earlier runs."
+          elif [ "$PREVIEW" = true ]; then
+            echo "::warning::Can't read $PUBLISHED, so this preview has no earlier runs."
+          else
+            echo "::error::Can't read $PUBLISHED. Continuing would lose the history. It answered: $answer"
+            exit 1
           fi
         env:
           PREVIEW: ${{ inputs.preview }}
 
       - name: add new results
-        if: inputs.preview || inputs.run
+        if: inputs.run
         run: cargo run -p toolkit website results website/results.json
 
       - name: check that there are results to publish
@@ -132,5 +144,9 @@ jobs:
           {
             echo "## [Preview of the website](https://run-$GITHUB_RUN_ID.federation-gateway-benchmark.pages.dev)"
             echo
-            echo "To publish it, run the [website workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/website.yaml) on \`main\` with \`run\` set to \`$GITHUB_RUN_ID\`."
+            echo "If every test passed, you can publish it: run the [website workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/website.yaml) on \`main\` with \`run\` set to \`$GITHUB_RUN_ID\`."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: link the website
+        if: ${{ !inputs.preview && github.ref_name == 'main' }}
+        run: echo "## [Published](https://the-guild.dev/graphql/hive/federation-gateway-performance)" >> "$GITHUB_STEP_SUMMARY"
