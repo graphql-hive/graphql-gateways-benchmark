@@ -43,7 +43,7 @@ jobs:
       contents: read
     steps:
       - name: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: setup node
         uses: the-guild-org/shared-config/setup@v1
@@ -54,7 +54,7 @@ jobs:
 
       # Built once by build.template.yaml: subgraphs, toolkit and Apollo Router v3.
       - name: download binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: binaries
           path: target/release
@@ -64,7 +64,7 @@ jobs:
       - id: versions
         run: echo "k6=$(cat .k6-version)" >> "$GITHUB_OUTPUT"
 
-      - uses: grafana/setup-k6-action@ffe7d7290dfa715e48c2ccc924d068444c94bde2 # v1
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
         with:
           k6-version: ${{ steps.versions.outputs.k6 }}
 
@@ -80,7 +80,7 @@ jobs:
           SKIP_NPM_INSTALL: 1
           SKIP_BUILD: 1
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
           name: results-${{ inputs.name }}
@@ -96,16 +96,16 @@ jobs:
     name: report
     steps:
       - name: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: download results
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: results-${{ inputs.name }}
           path: results
 
       - name: download binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: binaries
           path: target/release
@@ -140,13 +140,13 @@ jobs:
 
       # The token of a pull request from a fork can't write comments.
       - name: comment on the pull request
-        uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v3
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           header: ${{ inputs.name }}
           path: report.md
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: report-${{ inputs.name }}
           path: report.md

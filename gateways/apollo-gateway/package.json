@@ -5,9 +5,9 @@
     "start": "tsx index.ts"
   },
   "dependencies": {
-    "tsx": "4.21.1",
+    "tsx": "4.23.16",
     "typescript": "6.0.3",
-    "graphql": "16.14.0",
+    "graphql": "16.15.0",
     "@apollo/server": "5.5.5",
     "@apollo/gateway": "2.14.5"
   }

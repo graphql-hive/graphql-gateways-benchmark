@@ -8,14 +8,14 @@ jobs:
     name: build
     steps:
       - name: checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: setup rust
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
 
       - name: build subgraphs and toolkit
         run: cargo build --release -p subgraphs -p toolkit
@@ -37,7 +37,7 @@ jobs:
           (cd gateways/apollo-router-v3 && ./install.sh)
           cp gateways/apollo-router-v3/router target/release/apollo-router-v3
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: binaries
           # As long as it should be possible to use "Re-run failed jobs".
