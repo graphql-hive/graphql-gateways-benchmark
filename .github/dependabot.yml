@@ -1,6 +1,10 @@
 # Every pull request runs the full benchmark, so updates are grouped. The gateways
 # have groups of their own, to see what an update changes in their results.
 #
+# A group is either for new versions (the default) or for security updates. Without
+# a `security` group, every vulnerable package gets a pull request of its own, also
+# the ones that are only dependencies of dependencies.
+#
 # Dependabot can't update these versions, so check them by hand:
 #   - gateways/{hive-router,apollo-router,apollo-router-v3,cosmo}/install.sh
 #   - .k6-version, .node-version, and packageManager in package.json
@@ -20,6 +24,9 @@ updates:
       npm:
         patterns: ["*"]
         update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
     ignore:
       # Apollo Server 5 doesn't support graphql 17, so these go together.
       - dependency-name: graphql
@@ -34,6 +41,9 @@ updates:
     groups:
       hotchocolate:
         patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: cargo
     directory: /
@@ -41,6 +51,9 @@ updates:
       interval: weekly
     groups:
       cargo:
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
         patterns: ["*"]
     ignore:
       # Updates of these broke the build before.
@@ -54,4 +67,7 @@ updates:
       interval: weekly
     groups:
       github-actions:
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
         patterns: ["*"]

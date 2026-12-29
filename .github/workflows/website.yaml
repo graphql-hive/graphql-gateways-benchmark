@@ -42,7 +42,7 @@ jobs:
       RUN: ${{ inputs.run }}
     steps:
       - name: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: check that the run can be published
         if: inputs.run
