@@ -10,9 +10,8 @@ use crate::monitor::ROLES;
 
 /// A role is at its limit when its CPUs are at least this busy.
 const SATURATED_PCT: f64 = 95.0;
-/// A run is only ranked when the subgraphs and k6 stay at or below this.
-/// Above it, requests start to queue in front of them, which slows down every
-/// gateway in a different way.
+/// Above this, requests start to queue in front of the subgraphs or k6, which
+/// slows down every gateway in a different way.
 const OTHERS_BUSY_PCT: f64 = 75.0;
 /// When something else took this much of the gateway's CPUs, the gateway was
 /// not measured with the CPUs it was supposed to have.
@@ -22,8 +21,6 @@ const LOW_MEMORY_MB: f64 = 512.0;
 /// than for the other gateways.
 const CACHE_HITS_PCT: f64 = 99.0;
 
-/// Shorter runs only show that everything works.
-const MIN_SECONDS: u64 = 30;
 /// Share of a fixed rate that has to be answered.
 const RATE_ANSWERED: f64 = 0.99;
 
@@ -151,11 +148,7 @@ impl LimitedBy {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Bottleneck {
     pub limited_by: LimitedBy,
-    /// The result is a property of the gateway and can be compared.
-    pub ranked: bool,
-    /// Why the run is not ranked.
-    pub reason: Option<String>,
-    /// Things that make the numbers less reliable but don't disqualify them.
+    /// Things that make the numbers less reliable.
     pub warnings: Vec<String>,
 }
 
@@ -282,26 +275,14 @@ fn parse(raw: &str) -> Option<Usage> {
     })
 }
 
-/// Decides what limited a run. `success_rate` is 0 to 1.
-pub fn classify(
-    usage: Option<&Usage>,
-    machine: Option<&Machine>,
-    load: &Load,
-    success_rate: f64,
-) -> Bottleneck {
-    let (limited_by, mut reason) = limit(usage, machine, load);
-    if reason.is_none() {
-        reason = usage.and_then(interference);
+/// Decides what limited a run.
+pub fn classify(usage: Option<&Usage>, machine: Option<&Machine>, load: &Load) -> Bottleneck {
+    let (limited_by, note) = limit(usage, machine, load);
+    let mut warnings: Vec<String> = note.into_iter().collect();
+    if let Some(usage) = usage {
+        warnings.extend(interference(usage));
+        warnings.extend(self::warnings(usage));
     }
-    if reason.is_none() && load.seconds < MIN_SECONDS {
-        reason = Some(format!("measured for only {} seconds", load.seconds));
-    }
-    // Wrong or failed responses are often cheaper than correct ones, so the
-    // throughput means nothing.
-    if success_rate < 1.0 {
-        reason = Some("some requests failed".to_string());
-    }
-    let mut warnings = usage.map(warnings).unwrap_or_default();
     let unanswered = load.users_unanswered();
     if unanswered > 0 {
         warnings.push(format!(
@@ -311,13 +292,11 @@ pub fn classify(
     }
     Bottleneck {
         limited_by,
-        ranked: reason.is_none(),
-        reason,
         warnings,
     }
 }
 
-/// What limited the run, and why it can't be ranked if it can't.
+/// What limited the run, and a warning if that wasn't the gateway or the rate.
 fn limit(
     usage: Option<&Usage>,
     machine: Option<&Machine>,
@@ -486,13 +465,7 @@ pub fn print(usage: Option<&Usage>, machine: Option<&Machine>) {
 
 impl Bottleneck {
     pub fn print(&self) {
-        match &self.reason {
-            None => println!("Limited by: {}", self.limited_by.name()),
-            Some(reason) => println!(
-                "Limited by: {}. Not ranked: {reason}",
-                self.limited_by.name()
-            ),
-        }
+        println!("Limited by: {}", self.limited_by.name());
         for warning in &self.warnings {
             println!("WARN: {warning}");
         }
@@ -534,61 +507,62 @@ mod tests {
         }
     }
 
+    /// The label, and whether there is a warning.
     fn label(gateway: f64, subgraphs: f64, k6: f64) -> (LimitedBy, bool) {
         let usage = usage(gateway, subgraphs, k6);
-        let b = classify(Some(&usage), Some(&machine()), &load(), 1.0);
-        assert_eq!(b.ranked, b.reason.is_none());
-        (b.limited_by, b.ranked)
+        let b = classify(Some(&usage), Some(&machine()), &load());
+        (b.limited_by, !b.warnings.is_empty())
     }
 
     #[test]
     fn labels_what_was_at_its_limit() {
-        assert_eq!(label(99.0, 60.0, 50.0), (LimitedBy::Gateway, true));
-        assert_eq!(label(95.0, 75.0, 75.0), (LimitedBy::Gateway, true));
-        assert_eq!(label(99.0, 60.0, 80.0), (LimitedBy::Gateway, false));
-        assert_eq!(label(80.0, 97.0, 90.0), (LimitedBy::Subgraphs, false));
+        assert_eq!(label(99.0, 60.0, 50.0), (LimitedBy::Gateway, false));
+        assert_eq!(label(95.0, 75.0, 75.0), (LimitedBy::Gateway, false));
+        assert_eq!(label(99.0, 60.0, 80.0), (LimitedBy::Gateway, true));
+        assert_eq!(label(80.0, 97.0, 90.0), (LimitedBy::Subgraphs, true));
         // Both at their limit, as in the first CI run of Hive Router.
-        assert_eq!(label(96.0, 100.0, 65.0), (LimitedBy::Subgraphs, false));
-        assert_eq!(label(99.0, 94.9, 65.0), (LimitedBy::Gateway, false));
-        assert_eq!(label(80.0, 60.0, 96.0), (LimitedBy::K6, false));
+        assert_eq!(label(96.0, 100.0, 65.0), (LimitedBy::Subgraphs, true));
+        assert_eq!(label(99.0, 94.9, 65.0), (LimitedBy::Gateway, true));
+        assert_eq!(label(80.0, 60.0, 96.0), (LimitedBy::K6, true));
         // A gateway that can't use all of its CPUs, for example.
-        assert_eq!(label(50.0, 40.0, 30.0), (LimitedBy::Unknown, false));
+        assert_eq!(label(50.0, 40.0, 30.0), (LimitedBy::Unknown, true));
     }
 
     #[test]
-    fn does_not_rank_runs_it_cannot_judge() {
+    fn warns_about_runs_it_cannot_judge() {
         let good = usage(99.0, 50.0, 50.0);
-        let ranked = |usage: Option<&Usage>, machine: Option<&Machine>, success: f64| {
-            classify(usage, machine, &load(), success).ranked
+        let warnings = |usage: Option<&Usage>, machine: Option<&Machine>| {
+            classify(usage, machine, &load()).warnings
         };
-        assert!(ranked(Some(&good), Some(&machine()), 1.0));
-        assert!(!ranked(Some(&good), Some(&machine()), 0.9999));
-        assert!(!ranked(None, Some(&machine()), 1.0));
-        assert!(!ranked(Some(&good), None, 1.0));
+        assert!(warnings(Some(&good), Some(&machine())).is_empty());
+        let no_samples = ["there are no resource samples"];
+        assert_eq!(warnings(None, Some(&machine())), no_samples);
+        assert_eq!(warnings(Some(&good), None), no_samples);
 
-        let not_pinned = Machine::default();
-        assert!(!ranked(Some(&good), Some(&not_pinned), 1.0));
+        let not_pinned = warnings(Some(&good), Some(&Machine::default()));
+        assert!(not_pinned[0].starts_with("not comparable: "));
 
         let mut disturbed = good.clone();
         disturbed.gateway.steal_pct = Some(4.9);
-        assert!(ranked(Some(&disturbed), Some(&machine()), 1.0));
+        assert!(warnings(Some(&disturbed), Some(&machine())).is_empty());
         disturbed.gateway.steal_pct = Some(5.0);
-        assert!(!ranked(Some(&disturbed), Some(&machine()), 1.0));
+        assert_eq!(
+            warnings(Some(&disturbed), Some(&machine())),
+            ["the hypervisor took 5% of the gateway's CPUs away"]
+        );
         disturbed.gateway.steal_pct = None;
         disturbed.gateway.other_pct = Some(8.0);
-        assert!(!ranked(Some(&disturbed), Some(&machine()), 1.0));
+        assert_eq!(
+            warnings(Some(&disturbed), Some(&machine())),
+            ["other processes used 8% of the gateway's CPUs"]
+        );
 
         let mut shared = machine();
         shared.k6_cpus = vec![3];
-        let b = classify(Some(&good), Some(&shared), &load(), 1.0);
-        assert_eq!(b.reason.unwrap(), "the gateway shares CPUs with k6");
-
-        let short = Load {
-            seconds: 10,
-            ..load()
-        };
-        let b = classify(Some(&good), Some(&machine()), &short, 1.0);
-        assert_eq!(b.reason.unwrap(), "measured for only 10 seconds");
+        assert_eq!(
+            warnings(Some(&good), Some(&shared)),
+            ["the gateway shares CPUs with k6"]
+        );
     }
 
     #[test]
@@ -601,8 +575,8 @@ mod tests {
                 ..load()
             };
             let usage = usage(busy.0, busy.1, busy.2);
-            let b = classify(Some(&usage), Some(&machine()), &load, 1.0);
-            (b.limited_by, b.reason)
+            let b = classify(Some(&usage), Some(&machine()), &load);
+            (b.limited_by, b.warnings.into_iter().next())
         };
         // Not being busy is fine here.
         assert_eq!(label((30.0, 5.0, 5.0), 3000, 0), (LimitedBy::Rate, None));
@@ -635,9 +609,7 @@ mod tests {
                 users_answered: answered,
                 ..load()
             };
-            let b = classify(Some(&good), Some(&machine()), &load, 1.0);
-            assert!(b.ranked);
-            b.warnings
+            classify(Some(&good), Some(&machine()), &load).warnings
         };
         assert!(warnings(500).is_empty());
         assert_eq!(
@@ -655,7 +627,7 @@ mod tests {
                 hits,
                 mismatches,
             });
-            classify(Some(&usage), Some(&machine()), &load(), 1.0).warnings
+            classify(Some(&usage), Some(&machine()), &load()).warnings
         };
         assert!(warnings(990, 0).is_empty());
         assert_eq!(

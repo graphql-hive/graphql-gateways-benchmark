@@ -509,8 +509,8 @@ fn print_load_table(results: Vec<LoadResult>) {
         );
     }
 
-    println!("| Gateway | Version | RPS | p50 (ms) | p95 (ms) | p99 (ms) | CPU per request (ms) | Memory (max MB) | Success (%) | Ranked | Limited by | Runs | CV (%) |");
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!("| Gateway | Version | RPS | p50 (ms) | p95 (ms) | p99 (ms) | CPU per request (ms) | Memory (max MB) | Success (%) | Limited by | Runs | CV (%) |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     let mut notes = Vec::new();
     for result in &results {
         // Results stay until the same test runs again.
@@ -530,7 +530,7 @@ fn print_load_table(results: Vec<LoadResult>) {
     } in &results
     {
         println!(
-            "| {} | {} | {:.0} | {:.2} | {:.2} | {:.2} | {} | {} | {:.2} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {:.2} | {:.2} | {:.2} | {} | {} | {:.2} | {} | {} | {} |",
             gateway,
             runs.version.as_deref().unwrap_or("-"),
             stats.rps,
@@ -540,14 +540,10 @@ fn print_load_table(results: Vec<LoadResult>) {
             optional(stats.cpu_ms_per_request, 3),
             stats.mem_max,
             stats.success_rate * 100.0,
-            if stats.bottleneck.ranked { "yes" } else { "no" },
             stats.bottleneck.limited_by.name(),
             runs.measured_runs,
             optional((runs.measured_runs > 1).then_some(runs.cv_pct), 1)
         );
-        if let Some(reason) = &stats.bottleneck.reason {
-            notes.push(format!("- {gateway} is not ranked: {reason}"));
-        }
         for warning in &stats.bottleneck.warnings {
             notes.push(format!("- {gateway}: {warning}"));
         }
@@ -682,7 +678,7 @@ fn report(pwd: &str, machine: Option<&str>) {
     let rps = required("http_reqs", "rate");
     let machine = machine.and_then(|path| Machine::read(Path::new(path)));
     let usage = usage::read(Path::new(pwd));
-    let bottleneck = usage::classify(usage.as_ref(), machine.as_ref(), &load, success_rate);
+    let bottleneck = usage::classify(usage.as_ref(), machine.as_ref(), &load);
     bottleneck.print();
 
     let stats = Stats {
@@ -831,7 +827,12 @@ fn planning_report(pwd: &str, scenario: PlanningScenario) {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let version = read_version(std::path::Path::new(pwd));
+    let failed = stats.success_rate == 0.0;
     print_planning_tables(vec![(name, version, stats)], scenario);
+    if failed {
+        eprintln!("Error: no correct response, see error_responses.jsonl.");
+        std::process::exit(1);
+    }
 }
 
 /// Collects `<dir>/*/planning_stats.json` (or `planning_large_stats.json`) and

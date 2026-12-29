@@ -1,12 +1,15 @@
 ## How to publish new results?
 
-1. Run [federation-v1](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) on `main`. Leave the inputs as they are. It takes about 5 hours.
-2. Open the preview of the website. The link is in the summary of the run.
-3. Run [website](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/website.yaml) on `main`, with `run` set to the ID of the run: the number in its URL, also in its summary. The first time, also select `fresh`.
+Run [federation-v1](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/federation-v1.workflow.yaml) on `main` and select `publish`. Leave the other inputs as they are. It takes about 5 hours.
 
-This updates [the-guild.dev/graphql/hive/federation-gateway-performance](https://the-guild.dev/graphql/hive/federation-gateway-performance). Nothing is committed.
+If every test passes, this updates [the-guild.dev/graphql/hive/federation-gateway-performance](https://the-guild.dev/graphql/hive/federation-gateway-performance). Nothing is committed.
 
-Runs with another runner, only some gateways or `quick` get a preview too, but can't be published. The same is true if a test failed: use `Re-run failed jobs` within 7 days, which only repeats the load tests or query planning, whichever failed.
+To look at the results first, don't select `publish`:
+
+1. Open the preview of the website. The link is in the summary of the run.
+2. Run [website](https://github.com/graphql-hive/graphql-gateways-benchmark/actions/workflows/website.yaml) on `main`, with `run` set to the ID of the run: the number in its URL, also in its summary.
+
+Runs with another runner, only some gateways or `quick` get a preview too, but can't be published. The same is true if a test failed: use `Re-run failed jobs` within 7 days, which only repeats the load tests or query planning, whichever failed. If you selected `publish`, that also publishes them.
 
 If you start another run meanwhile, it waits. A third one replaces the one that waits.
 

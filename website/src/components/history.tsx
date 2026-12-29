@@ -44,7 +44,7 @@ export function History({ scenario }: { scenario: Scenario }) {
       title="Earlier runs"
       description={
         <>
-          {name}{unit === "ms" && " in ms"}, newest first. Results in gray were not ranked.
+          {name}{unit === "ms" && " in ms"}, newest first.
           {machines.size > 1 &&
             " These runs are from different machines, so compare only the gateways of the same run."}
         </>
@@ -74,7 +74,7 @@ export function History({ scenario }: { scenario: Scenario }) {
                 const result = run.gateways.find((g) => g.id === gateway.id);
                 return (
                   <TableCell key={run.date} className="text-right">
-                    <div className={result?.ranked ? "" : "text-muted-foreground"}>
+                    <div>
                       {(unit === "ms" ? formatShort : format)(result?.value ?? null)}
                     </div>
                     <div className="text-muted-foreground text-xs">

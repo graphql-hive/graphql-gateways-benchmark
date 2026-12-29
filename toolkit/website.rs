@@ -72,10 +72,7 @@ struct LoadGateway {
     rps_per_cpu: Option<f64>,
     memory_mb: i64,
     success_rate: f64,
-    ranked: bool,
     limited_by: String,
-    /// Why it is not ranked.
-    reason: Option<String>,
     warnings: Vec<String>,
     /// How busy the CPUs of each role were, 0 to 100. Linux only.
     gateway_busy: Option<f64>,
@@ -138,7 +135,6 @@ struct PastResult {
     version: Option<String>,
     /// What the scenario is sorted by: RPS, p95 or planning overhead.
     value: Option<f64>,
-    ranked: bool,
 }
 
 pub fn run(results_dir: &Path, output: &Path) -> Result<(), String> {
@@ -211,7 +207,6 @@ fn load_scenario(
             id: g.id.clone(),
             version: g.version.clone(),
             value: Some(if fixed_rate { g.p95 } else { g.rps }),
-            ranked: g.ranked,
         })
         .collect();
     let title = LOAD_MODES
@@ -273,12 +268,10 @@ fn load_gateway(result: LoadResult, dir: &Path, fixed_rate: bool) -> LoadGateway
             .map(|ms| round(1000.0 / ms, 1)),
         memory_mb: stats.mem_max,
         success_rate: stats.success_rate,
-        ranked: stats.bottleneck.ranked,
         limited_by: stats.bottleneck.limited_by.name().to_string(),
         gateway_busy: busy(|usage| usage.gateway.busy_pct),
         subgraphs_busy: busy(|usage| usage.subgraphs.busy_pct),
         k6_busy: busy(|usage| usage.k6.busy_pct),
-        reason: stats.bottleneck.reason,
         warnings: stats.bottleneck.warnings,
         samples: std::fs::read_to_string(dir.join(&id).join("data.csv"))
             .map(|csv| samples(&csv))
@@ -349,7 +342,6 @@ fn planning_scenario(
             id: g.id.clone(),
             version: g.version.clone(),
             value: g.overhead_ms,
-            ranked: g.success_rate == 1.0,
         })
         .collect();
     to_value(Scenario {

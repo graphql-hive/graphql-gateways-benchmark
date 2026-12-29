@@ -1,6 +1,6 @@
 # The published results: every gateway on the same machine, one after the other.
 # 4 to 6 hours for the load tests and 1 hour for query planning. It ends with a
-# preview of the website; website.yaml publishes it.
+# preview of the website, or publishes the results if `publish` is selected.
 name: federation-v1
 # website.yaml checks this name before it publishes a run.
 run-name: ${{ inputs.gateways || 'all gateways' }} on ${{ inputs.runner }}${{ inputs.quick && ', quick' || '' }}
@@ -22,6 +22,10 @@ on:
         description: Only check that everything works, in 20 to 40 minutes. The numbers mean nothing
         type: boolean
         default: false
+      publish:
+        description: Publish the results on the website if every test passes. Only on main
+        type: boolean
+        default: false
 
 concurrency:
   # Two runs on one machine would disturb each other.
@@ -29,7 +33,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Now, and not after 5 hours.
+  check:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: check that the results can be published
+        if: ${{ inputs.publish && (github.ref != 'refs/heads/main' || inputs.runner != 'physical-benchmark-machine' || inputs.gateways != '' || inputs.quick) }}
+        run: |
+          echo "::error::Only a full run on main can be published: all gateways on physical-benchmark-machine, without quick."
+          exit 1
+
   build:
+    needs: check
     uses: ./.github/workflows/build.template.yaml
 
   benchmark:
@@ -68,4 +84,7 @@ jobs:
     uses: ./.github/workflows/website.yaml
     secrets: inherit
     with:
-      preview: true
+      run: ${{ github.run_id }}
+      # If a test failed, there is only a preview. Re-running the failed jobs also
+      # runs this one again, and then it publishes.
+      preview: ${{ !(inputs.publish && needs.benchmark.result == 'success') }}

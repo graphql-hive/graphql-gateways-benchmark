@@ -264,7 +264,9 @@ MACHINE_FILE="$RESULT_DIR/machine.json"
 "$TOOLKIT" machine "$MACHINE_FILE" ${ROLE_CPUS[@]+"${ROLE_CPUS[@]}"}
 
 echo "Starting subgraphs ..."
+# In CI, the binary comes from another machine, where this folder has another path.
 PORT=4200 SUBGRAPH_CACHE="$SUBGRAPH_CACHE" SUBGRAPH_DELAY_MS="$SUBGRAPH_DELAY_MS" \
+  LARGE_GRAPH_SUBGRAPHS_DIR="$SCRIPT_DIR/large-graph/subgraphs" \
   "${PIN_SUBGRAPHS[@]}" "$SCRIPT_DIR/target/release/subgraphs" >"$SCRIPT_DIR/subgraphs.log" 2>&1 &
 SUBGRAPHS_PID=$!
 
