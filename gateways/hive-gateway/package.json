@@ -5,7 +5,7 @@
     "start": "hive-gateway supergraph ${SUPERGRAPH_PATH:-../../subgraphs/supergraph.graphql}"
   },
   "dependencies": {
-    "@graphql-hive/gateway": "3.4.0",
+    "@graphql-hive/gateway": "3.5.0",
     "graphql": "16.15.0"
   }
 }
